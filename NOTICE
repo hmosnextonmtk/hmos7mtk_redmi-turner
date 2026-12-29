@@ -1,0 +1,69 @@
+kpad-oss
+Copyright (c) 2026 kpad-port contributors
+
+本仓库自有代码以 Apache License 2.0 授权（见 LICENSE），除非文件内另有
+SPDX-License-Identifier 声明。下列第三方组件的许可证与版权声明随附于此。
+
+================================================================================
+Mesa 3D (MIT)
+================================================================================
+本仓库不含 Mesa 源码或二进制，只包含一份针对 Mesa 26.3.0-devel 的补丁
+（patches/mesa-26.3-ohos-panfrost.patch）与其构建脚本。
+
+Mesa is licensed under the MIT license.
+Copyright (C) 1999-2007  Brian Paul   All Rights Reserved.
+（完整 MIT 条款见 ATTRIBUTION.md 第 1 节）
+
+Mesa fork 来源：
+  https://github.com/Alhkxsj/mesa （上游）
+  https://github.com/PECABOO/mesa-panvk-xring-o1 （release/tag kbase-20261208，Mesa 26.3.0-devel）
+  许可证：MIT（fork 新增代码与 Mesa 继承代码）
+
+OHOS EGL 平台移植来源：
+  https://github.com/tsryzenstech/hmos2sweet
+  commit 1be080c325fee50622d4fdbd996e1dc96717feba
+  许可证：仓库整体 Apache-2.0；其中 Mesa 本体仍为 MIT。
+  本项目补丁中对 OHOS native-window / EGL 平台的适配思路与部分 hunk 来自
+  该仓库的 patches/11-gpu-mesa/0001-mesa-ohos-platform-for-sweet.patch，
+  我们对其做了 26.3 ABI 适配与 Panfrost/kbase 扩展。按 Apache-2.0 第 4 条，
+  在此保留来源与改动说明。
+
+================================================================================
+Linux / DRM UAPI 头文件
+================================================================================
+display/composer/inc/ 下的 17 个头文件用于构建 composer VDI，来自 Linux
+内核与 DRM 上游（各文件保留原有版权与 SPDX 声明）：
+  - MIT（DRM 核心/uapi）
+  - GPL-2.0 WITH Linux-syscall-note（部分 uapi 头）
+它们是用户态 ioctl/结构体常量定义，不链接或分发内核代码。详见 ATTRIBUTION.md。
+
+================================================================================
+OpenHarmony
+================================================================================
+init/init.cfg 以用户自备 HarmonyOS 7 donor 固件中的 /system/etc/init.cfg
+（OpenHarmony init 配置格式）为底，追加本项目的改动；改动见
+init/init.cfg.changes.md。OpenHarmony 项目代码以 Apache-2.0 授权：
+  https://gitee.com/openharmony
+
+本项目仅参照（未复制源码）OpenHarmony 的下列组件语义：systemabilitymgr_samgr、
+distributeddatamgr_datamgr_service、security_huks、window_window_manager、
+communication_ipc。它们均为 Apache-2.0。
+
+================================================================================
+OnePlus 13 / PJZ110 参考项目
+================================================================================
+本仓库不包含 OnePlus 13/PJZ110 参考树的任何源码、文档、二进制或固件。
+项目所有者确认：参考该项目的非 DSU 部分已取得再分发许可，相关自有移植
+实现随包保留并署名（composer_vdi.c、paramd.c、build_image_only.sh、
+compat/op13compat/ 其余源文件等）；DSU 引导/加载与 DSU token 桥部分不允许
+开源，已从本包移除（init/dsu_init_kpad.c、build/scripts/clean_dsu.sh、
+compat/op13compat/samgr_dsu_token_bridge.cpp、dsu_app_registry.h、
+dsu_service_scope.h、include/{string,vector}）。详见 ATTRIBUTION.md §3 与
+docs/PROVENANCE.md。
+
+================================================================================
+用户自备固件
+================================================================================
+HarmonyOS 7 donor 固件、小米（Redmi K Pad / MT6991）OTA 与固件、HAP/HSP、
+内核模块（.ko）、Mali 固件（mali_csffw.bin）等均不随本仓库分发；
+使用者需自行合法取得。详见 README.md "不包含的内容"。
