@@ -6,6 +6,30 @@
 
 ---
 
+> ## ⚠️ 重要警告（必读）：**本仓库只发布 / 只支持 1080p**；下面 5 处“看起来像 bug”的地方**绝对不能修**
+>
+> **发布默认且唯一支持的分辨率：1080p（1080×1728，259 dpi，bilinear 上采样到 1880×3008）。**
+> **1.5K 与 3K native 已知有问题（1.5K：文字/缩放异常；3K：慢 / 黑屏等），仅作为实验性开关保留；不推荐、不要作为发布默认。** 构建/镜像默认固定 1080p（见 `build/build_image_only.sh` 的 `oss1080` 断言）。
+>
+> 下面 5 项是当前“能亮屏 / 有桌面”的**承重条件**，不是待修 bug。**不要顺手修、不要恢复、不要“优化”成更正统的实现**；任何一项被改动都可能触发连锁反应，导致**系统无法亮屏 / 黑屏 / 卡死**。完整说明见 `docs/FIVE_BUGS.md`。
+>
+> 1. **OOBE/guide 被禁用**（HAP `.disabled` + `bm uninstall`）：不能“修 OOBE”或恢复 guide。
+> 2. **fake DataShare**：不能用真 DataShare（WMS orientation 查询会死循环 → `SetRoot=0` 黑屏）。
+> 3. **锁屏禁用**（`libscreenlock.disabled` 变体）：无 TEE/凭据，恢复锁屏会黑锁 / 密码页。
+> 4. **1080p 是唯一发布分辨率**：1.5K / 3K 都出问题（慢 / 黑 / 缩放），**不要改默认**。
+> 5. **theme/wallpaper 的 `/data` 种子 + `/sys_prod/resource` bind**：不要清 `/data/service/el1/public/themes`、不要把 `theme_cfg.json` 的键写成 `theme`/`icon_id`（必须是 `ohos.application.themeId` + 正确的 `const.product.software.version`）、不要删 `/sys_prod/resource`。
+>
+> 另：本镜像的 `/system/bin/tr`、`/system/bin/getprop` **不存在**（环境缺失，不是 bug）；输出为空时不要误判状态。
+>
+> > 关于 3K 的技术背景（**仅存档 / 实验参考，不发布**）：`GetDisplayCapability` / `GetDisplaySupportedModes`
+> > 在 `InitDisplay` 之前被 HDI host 调用；旧 VDI（≤b422）此时 `render_w=0`，兜底回答
+> > 1080×1728；native 不缩放时 1080×1728 的帧被扫到 1880×3008 的 CRTC → 黑屏（b424
+> > 日志 `GetScreenActiveMode: screen[0] pixel[1080 * 1728]`）。b425 的
+> > `display_probe_from_query` + client≠panel 强制缩放修掉了这条黑屏路径，但 3K 仍慢
+> > （b425 实测 80–129 ms/frame），1.5K 仍有文字 / 缩放问题，**因此两者都不再作为发布默认或推荐**。
+> > 详见 `docs/DISPLAY.md` §0 与 `docs/FIVE_BUGS.md` §4。
+
+
 # kpad-oss — Redmi K Pad (MT6991) 上 HarmonyOS 7 DSU 的显示 / GPU / 输入链源码
 
 本仓库是 **kpad-port**（一个把 HarmonyOS 7 Linux 用户空间以 Android DSU 方式跑在
@@ -19,28 +43,53 @@
 - GPU：Mali-G925-Immortalis MC12（12 核），Android GKI 6.6.118 + `mali_kbase`
   r49p1（UAPI 1.30，CSF）
 - 用户空间：HarmonyOS 7（Kirin9000s donor，OHOS-musl）作为 DSU `system_gsi`
-- 当前快照：**b422**（2026-12-29）。包含 3K native 默认、触摸 libinput udev 标签、
-  OOBE 4-key、默认关闭自动亮度、usb-adb stub。
+- 当前快照：**b425 代码**（2026-12-30）。包含 b425 的 3K 探针修复
+  （`display_probe_from_query`、client≠panel 强制缩放、native 黑帧策略、
+  `composer-stats.log`）、b423 OOBE cave 分支修复、b424 Wi-Fi/BT/相机闭包、
+  b425 主题/开机动画的**构建逻辑**（华为素材不在本包，需自备 donor）；
+  触摸 libinput udev 标签、OOBE 4-key、自动亮度开关、usb-adb stub 等 b422 内容保留。
+  **本 OSS 发布版（2027-01-01）只改默认与文档**：默认 / 唯一发布分辨率改为 **1080p**
+  （b425 原默认是 3K native；1.5K/3K 现标为实验性、不发布），新增 `docs/FIVE_BUGS.md`
+  与顶部警告；**没有合入 b426+（尤其 b457+）的代码**。
 
 ---
 
-## 当前状态（截至 b422）
+## 当前状态（截至 b425）
 
 | 链路 | 状态 |
 |---|---|
-| Composer VDI（`libdisplay_composer_vdi_impl.z.so`） | 已实现：直连 MTK legacy KMS（`DRM_IOCTL_MODE_SETCRTC`），客户端合成；含黑帧保护、PAGE_FLIP、缩放、LCD 背光（`/sys/class/leds/lcd-backlight`）、v1.4/v1.5 导出 |
+| Composer VDI（`libdisplay_composer_vdi_impl.z.so`） | 已实现：直连 MTK legacy KMS（`DRM_IOCTL_MODE_SETCRTC`），客户端合成；含黑帧保护、PAGE_FLIP、缩放、LCD 背光（`/sys/class/leds/lcd-backlight`）、v1.4/v1.5 导出；**b425：getter 前 `display_probe_from_query`（旧 VDI 在 InitDisplay 前回答 1080×1728，native 不缩放会黑；本 OSS 默认 1080p 走 1080×1728 + bilinear 上采样，探针保留给可选 native）、client≠panel 强制缩放、native 黑帧仅 snb==0 / 连续 60 帧兜底、`composer-stats.log`** |
 | RenderService | 通过 `render_wrap` 启动原 donor renderer；RGB 直出；b386/b396 等补丁见 `patches/` |
 | Mesa | 26.1 softpipe（默认保底，`/system/lib64`）+ 26.3 Panfrost/kbase（隔离在 `/system/lib64/kpad-mesa-26.3`，由 paramd 的 EGL 探针门控） |
 | GPU（Panfrost/kbase） | **已可出图**：`egl_probe` 在宿主同内核上以 `Mali-G925-Immortalis MC12 (Panfrost)`、GLES 3.1 通过 64×64 离屏三角形；b420 起失败自动回退 26.1 |
-| 显示分辨率 | **b422 默认 3K native（1880×3008，450 dpi，无 CPU 上采样）**；1.5K（345 dpi）/1080p（259 dpi）仍可通过 `/data/service/el1/public/kpad/display_mode` 切换 |
+| 显示分辨率 | **唯一发布 / 默认：1080p（1080×1728，259 dpi，bilinear 上采样到 1880×3008，`scale_enabled=1`）**。**1.5K（1440×2304/345 dpi）与 3K native（1880×3008/450 dpi）已知有问题**（1.5K：文字/缩放异常；3K：慢/黑屏），仅作为实验性开关保留，**不发布、不推荐、不要作为默认**；切模式需写入 `/data/service/el1/public/kpad/display_mode` 并重启（见 `docs/FIVE_BUGS.md` §4） |
+| 主题 / 开机动画 | b425：镜像需要 donor 的 `sys_prod/media/themes`（Boundless 主题/壁纸）与 `bootanimation`；**本包不含这些华为素材，使用自备 donor**；`paramd` 的 `bootanim_tick` 等 composer VDI 加载后再启动 bootanimation（`no_bootanim` 可关）。**运行时的 theme/wallpaper 数据是承重条件**：`theme_cfg.json` 必须是 `ohos.application.themeId` + `const.product.software.version`、`/data/service/el1/public/themes` 不能删、`/sys_prod/resource` 必须存在并挂到 variant 资源；见 `docs/FIVE_BUGS.md` §5 |
 | 触摸 | `input_compat`（libevdev 兼容 + 设备重开 + sysfs 合成）+ `iohook` errno 修复；**b422 合成 `ID_INPUT`/`ID_INPUT_TOUCHSCREEN` udev 标签**（libinput 之前因 eventN 的 uevent 缺 EV/ABS/KEY 键而丢弃设备） |
-| 锁屏 | `patch_b416_screenlock.py`：disabled-lock（无密码锁屏）+ 滑屏解锁；不提供 PIN/软件 HUKS |
+| 锁屏 | `patch_b416_screenlock.py`：disabled-lock（无密码锁屏）+ 滑屏解锁；**承重绕过：不要恢复锁屏 / 不要启用凭据锁屏**（无 TEE/凭据会黑锁/密码页，见 `docs/FIVE_BUGS.md` §3）；不提供 PIN/软件 HUKS |
 | 亮度 | VDI 写 sysfs `lcd-backlight`（逻辑量程 65535）；paramd 每秒采样背光变化；**b422 开机写 `settings.display.auto_screen_brightness=0`**（可 `auto_brightness_on` 关闭该策略） |
-| OOBE / 桌面 | b422：`libsettings` 查询入口对 4 个 OOBE key 直接返回 `"1"`（不再依赖 helper 分支），`bm disable com.huawei.hmos.hwstartupguide` 兜底，paramd 回读 SceneBoard Oobe 判定行 |
-| 上机验证 | b419 在机上黑屏（`/dev/mali0` 11:27 编码 bug + 26.3 softpipe 窗口崩溃）；b420/b421/b422 已构建/发布但**未上机**（b422 报告：未上机） |
+| OOBE / 桌面 | b422：`libsettings` 查询入口对 4 个 OOBE key 直接返回 `"1"`，`bm disable com.huawei.hmos.hwstartupguide` 兜底；**当前验证方案是直接禁用 guide HAP（`.disabled` + `bm uninstall`）**——**承重绕过：不要“修 OOBE”、不要恢复 guide**（会回到看门狗循环/卡死，见 `docs/FIVE_BUGS.md` §1）；paramd 回读 SceneBoard Oobe 判定行 |
+| 上机验证 | 说明：下表的 b4xx 记录是 b425 快照时期的历史；**本 OSS 发布版默认 1080p**，不再默认 3K。b419 在机上黑屏（`/dev/mali0` 11:27 编码 bug + 26.3 softpipe 窗口崩溃）；b420–b422 已构建/发布但**未上机**；b423 修 b422 OOBE cave 绝对 `br`（SceneBoard si_addr=0xf540 黑屏）；b424 黑屏根因定位为 RS 拿到 1080×1728；**b425 已发布、未上机**（3K probe 修复待真机确认） |
 | USB/ADB | b422：`usb-adb.sh` 缺失导致 PID1 每次 exec 失败 → 改为先 `access()` 并放安全 stub（默认不暴露 ADB，需 `/data/service/el1/public/kpad/enable_usb_adb` opt-in） |
 
 > 详细状态与后续项见 `docs/STATUS.md`；构建与运行说明见 `docs/BUILD.md`。
+
+---
+
+## 五个承重 Bug / 绕过（速查，**不要修**）
+
+> **再次强调**：这些看起来像 bug，是当前“亮屏 / 进桌面”的承重条件。**不要尝试修补、不要恢复“正统实现”、不要清数据**；连锁反应可能导致黑屏 / 无显示 / 卡死。完整版见 [`docs/FIVE_BUGS.md`](docs/FIVE_BUGS.md)。
+
+| # | 现状（看起来像 bug） | 为什么不能修 | 修了会怎样 |
+|---|---|---|---|
+| 1 | **OOBE / guide 被禁用**：HAP 改 `.disabled`，安装期 `bm uninstall com.huawei.hmos.hwstartupguide` | OOBE 永远完不成；settings cave 未命中 / 无 SP；guide 被看门狗反复杀（kill #1..#20） | 恢复 guide → 灰色 OOBE 页闪退 / 半过渡卡死，回到 7 s 循环；还可能触发 `finishOobe` 竞态 → 无图标 |
+| 2 | **fake DataShare**：libsettings/consumer/common 走空 helper / 快失败，不接真 DataShare | 真 DataShare 在 BMS 未就绪时阻塞；WMS 的 orientation 查询会死循环 | `SetRoot=0` → 黑屏；`15700010` 风暴；桌面不发布 |
+| 3 | **锁屏禁用**：`libscreenlock.disabled` + `screenlock_state=false` | 无 TEE / 无凭据；StrongAuth 会强制 after-boot 密码页 | 黑锁 / 无法解锁的 PIN 页；桌面被挡住 |
+| 4 | **发布只有 1080p**：1080×1728，259 dpi，bilinear 上采样到 1880×3008 | 1.5K 有文字/缩放问题，3K 有慢/黑屏问题；1080p 是唯一稳定组合 | 改成 1.5K/3K → 慢、文字异常或黑屏；**不要改默认** |
+| 5 | **theme/wallpaper 的 `/data` 种子 + `/sys_prod/resource` bind** | wallpaper_service 只认 `/system:/chipset:/sys_prod:/chip_prod` 下的 `resource/themes`；theme_cfg 键必须是 `ohos.application.themeId` + `const.product.software.version` | 缺 resource bind 或种子 → `wallpaperDefaultDir fail=24` → 黑壁纸/黑屏；键写错 → ThemeManager 校验失败 |
+
+**环境缺失（不是 bug）**：`/system/bin/tr`、`/system/bin/getprop` 在本镜像不存在；相关诊断输出为空时不要据此判断状态（可能误判 `themeId` / `asound` / `sensor` 为空）。
+
+---
 
 ---
 
@@ -145,6 +194,13 @@ bash tools/build_sign_publish.sh      # AVB 签名 + 发布到 DSU 目录（需�
 Mesa 26.3 需要先按 `docs/GPU.md` 用
 `patches/mesa-26.3-ohos-panfrost.patch` 构建（产物不随仓库分发）。
 
+> **b425 主题/开机动画**：`build/build_image_only.sh` 会调用
+> `tools/patch_b425_bootanim_theme.py` 并校验 donor 的
+> `sys_prod/media/themes` 三个文件；该脚本与华为素材**不在本包**。
+> 请使用自备 donor 的 `sys_prod/media/themes` 与 `bootanimation`，或删掉/改写
+> 构建脚本中的这一段。`paramd` 仍会在 composer VDI 加载后启动 bootanimation
+> （`no_bootanim` 可关）。
+
 ### 3. 刷入 / 启动
 
 本项目**不使用 fastboot 刷写任何实体分区**。开发流程是：
@@ -166,6 +222,11 @@ Mesa 26.3 需要先按 `docs/GPU.md` 用
 
 - **HarmonyOS 7 donor**：华为 system/vendor/chip_prod/sys_prod/cust/preload 解包树、
   HAP/HSP、主题/字体/壁纸、EFI/AVB 材料、donor 的系统库与配置；
+- **b425 主题/开机动画素材**：`sys_prod/media/themes/{Boundless.hwt,wallpaperdefault.jpeg,
+  wallpaperlockdefault.jpeg}`、donor `bootanimation`/`bootanimation.cfg` 等；
+  **本包不包含，请使用自备 donor 的 `sys_prod/media/themes` 与 `bootanimation`**。
+  b425 的 `patch_b425_bootanim_theme.py` 因其文件头声明“华为素材不进 kpad-oss”也
+  未纳入；`build/build_image_only.sh` 仍会调用它，需要自备该脚本/素材或自行调整该段；
 - **小米 / 一加 / 华为二进制**：`mali_csffw.bin`、`libGLES_mali.so`、任何 `.ko`
   （含 `kpad-periph` 的 KO）、触摸固件（Novatek）、`vendor.img`/`payload.bin`；
 - **小米 OTA 的任何内容**、vendor/odm 解包物；
@@ -211,7 +272,7 @@ DSU token 桥部分不包含在本包**，已移除 `init/dsu_init_kpad.c`、
 - [docs/DISPLAY.md](docs/DISPLAY.md) — composer VDI、DRM、背光、黑帧保护
 - [docs/GPU.md](docs/GPU.md) — Mesa 26.3 Panfrost/kbase 构建与应用
 - [docs/INPUT.md](docs/INPUT.md) — 触摸兼容、锁屏、bootevents
-- [docs/STATUS.md](docs/STATUS.md) — 已知状态与待办（GPU/3K/触屏/亮度/OOBE）
+- [docs/STATUS.md](docs/STATUS.md) — 已知状态与待办（GPU/显示 1080p/触屏/亮度/OOBE）
 - [docs/PROVENANCE.md](docs/PROVENANCE.md) — 来源、许可范围与 DSU 移除说明
 - [OSS_FILELIST.md](OSS_FILELIST.md) — 每个文件的来源/许可证/是否可公开
 - [SHA256SUMS](SHA256SUMS) — 文件校验和

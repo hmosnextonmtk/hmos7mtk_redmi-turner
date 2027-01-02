@@ -4,7 +4,10 @@
 与 `NOTICE`、`LICENSE` 一起构成许可证合规材料。
 
 - 本仓库自有代码：Apache-2.0（`LICENSE`），文件内另有 SPDX 标记的以标记为准。
-- 本仓库快照：kpad-port **b422**（2026-12-29）。
+- 本仓库快照：kpad-port **b425**（2026-12-30）。
+- b425 的 donor 主题素材（`sys_prod/media/themes/{Boundless.hwt,*jpeg}`）与
+  `bootanimation` 不在本仓库；`patch_b425_bootanim_theme.py` 亦未纳入（华为素材，
+  由使用者自备）。
 
 ---
 

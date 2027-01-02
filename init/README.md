@@ -2,7 +2,7 @@
 
 | 文件 | 说明 |
 |---|---|
-| `paramd/paramd.c` | 参数服务 + BootEvent + 服务启动/守护 + GPU EGL 探针门控 + 日志镜像 + 桌面安装门控（b422：touch-raw、亮度采样/自动亮度关闭、guide disable、OOBE 判定）。 |
+| `paramd/paramd.c` | 参数服务 + BootEvent + 服务启动/守护 + GPU EGL 探针门控 + 日志镜像 + 桌面安装门控（b422：touch-raw、亮度采样/自动亮度关闭、guide disable、OOBE 判定；**b425：`bootanim_tick()` 等 composer VDI + render_service 后再启动开机动画，`no_bootanim` 可关；镜像 `composer-stats.log`**）。 |
 | `init.cfg` | donor `init.cfg`（OpenHarmony init 配置） + 本项目改动；**不写厂商路径以外的专有内容**。语义 diff 见 `init.cfg.changes.md`。 |
 | `configs.changes.md` | 其它 donor 配置（display_manager_config、fstab、graphic.cfg 等）的改动记录；不复制 donor 文件 |
 | `scripts/kpad_boot_events.sh` | bootevent 服务脚本（写 `bootevents_started` 标记） |
@@ -36,7 +36,7 @@ musl-gcc -O2 -fPIC -shared -o tools/tokeninit/libtokendev.so tools/tokeninit/tok
 
 ## 注意
 
-- `paramd.c` 为 b422 版本（含 touch-raw、亮度采样、自动亮度关闭、guide disable、OOBE 判定）；与 b422 镜像一致。DSU 引导 `dsu_init_kpad.c` 不在本包。
+- `paramd.c` 为 b425 版本（含 b422 的 touch-raw/亮度/guide/OOBE 判定，以及 b423/b424 的 Wi-Fi/BT/相机与卷键诊断、b425 的 `bootanim_tick`、`composer-stats` 镜像）；与 b425 镜像一致。DSU 引导 `dsu_init_kpad.c` 不在本包。
 - 安装器 `kpad_install_desktop.sh` 的生成物快照在 `build/installer/`。
 - 模块路径（`/system/etc/kpad-periph/*.ko`、`/system/etc/kpad-touch/*.ko`）是用户
   自备 OTA 的产物，本仓库不提供。

@@ -19,7 +19,8 @@
 | `patch_b373_sa1301_afteropen.py` | DataShare SA | 1301 afteropen 行为 |
 | `patch_b399_settings_fastfail.py` | settings | DataShare 快失败 |
 | `patch_b400_oobe_settings.py` | OOBE settings | b400 的 helper=null 分支 cave（0xefc0） |
-| `patch_b422_oobe_settings.py` | libsettings OOBE 查询 | b422：查询入口 0xf538 → cave 0xefb4，4 个 OOBE key 无条件返回 `"1"`；保留 0xefc0 旧 cave |
+| `patch_b422_oobe_settings.py` | libsettings OOBE 查询 | b422：查询入口 0xf538 → cave 0xefb4，4 个 OOBE key 无条件返回 `"1"`；b423 修正为 PC-relative 出口（保留 0xefc0 旧 cave） |
+| `patch_b423_oobe_cave_branch.py` | libsettings cave | b423：把 b422 cave 的 `br x17` 绝对跳转改成 `b` 相对分支，修 SceneBoard/location `si_addr=0xf540` 启动黑屏 |
 | `patch_b402_datashare_fastfail.py` | DataShare | 快失败 |
 | `patch_b405_settings_datashare.py` | settings/DataShare | 绑定链修复 |
 | `patch_b407_datashare.py` | DataShare | 无 binder 触摸属性/bootevent |
@@ -36,3 +37,9 @@
 
 这些补丁依赖具体 donor 版本的函数偏移/字节模式，换 donor 版本通常需要重新定位。
 脚本中的指纹/断言可帮助确认是否匹配。
+
+> b425 的 `patch_b425_bootanim_theme.py`（拷贝 donor 的
+> `sys_prod/media/themes` 三件素材 + 把 `bootanimation.cfg` 设为
+> `"start-mode":"condition"`）**未随本包导出**：它处理的是华为主题素材，
+> 文件头也声明素材不进 kpad-oss。需要时请使用自备 donor 的
+> `sys_prod/media/themes` 与 `bootanimation`，或删掉构建脚本中的该段。

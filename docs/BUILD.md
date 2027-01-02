@@ -65,7 +65,10 @@
 # paramd（musl 静态；需要 DRM UAPI 头）
 ( cd tools/paramd && musl-gcc -O2 -static -I ../composer/inc -o paramd paramd.c )
 
-# composer VDI（生成 libdisplay_composer_vdi_impl_new.z.so）
+# composer VDI（生成 libdisplay_composer_vdi_impl_new.z.so 并安装到两个 vendor 树）
+# b425：build_vdi.sh 会断言 display_probe_from_query / blackguard / composer-stats
+# 字符串；缺这些的旧 VDI 会直接让构建失败（native 3K 可选分支的黑屏防护）。
+# 注意：本 OSS 发布默认是 1080p（不是 3K）；3K 仅实验、不发布（docs/FIVE_BUGS.md §4）。
 bash tools/composer/build_vdi.sh
 
 # DRM 工具
@@ -146,10 +149,21 @@ appspawn wrapper、HUKS soft 等）以及 `stage_new` 中由 donor/OTA 解包来
    /data/harmony-logs/paramd.log          # paramd
    /data/harmony-logs/gpu-probe.log       # egl_probe
    /data/harmony-logs/render-direct.log   # renderer
+   /data/harmony-logs/composer-stats.log  # b425：present/skip（不依赖 kmsg）
    /metadata/gsi/dsu/logs/                # 镜像到 metadata 的日志
    ```
-5. 切换显示模式（b422）：把 `native` / `1.5k` / `1080p` 写入
-   `/data/service/el1/public/kpad/display_mode` 后重启；b422 起默认 `native`（3K）。
+5. 显示模式：**本 OSS 只发布/只支持 1080p**（1080×1728，259 dpi，bilinear 上采样到
+   1880×3008）。`build/build_image_only.sh` 已把 `/system/etc/kpad_display_mode`
+   默认写为 `1080p`（`oss1080` 断言）。**1.5K 与 3K native 已知有问题（1.5K 文字/缩放、
+   3K 慢/黑屏），仅作为实验性开关保留，不发布、不推荐、不要作为默认**；切换时把
+   `native` / `1.5k` 写入 `/data/service/el1/public/kpad/display_mode` 后重启（风险自负）。
+   该模式文件由 PID1 读取并 bind 对应 `display_manager_config.*.xml`；本包不含 PID1，
+   只改模式不 bind 时密度不会切换。写入值请用标准值 `native`/`1.5k`/`1080p`
+   （`3k` 别名仅 PID1 认，VDI 不认）。**不要改默认**（`docs/FIVE_BUGS.md` §4）。
+6. b425 主题/开机动画：镜像需要自备 donor 的 `sys_prod/media/themes`
+   （Boundless 主题/壁纸）与 `bootanimation`；本包不含这些华为素材，
+   `build_image_only.sh` 的 b425 段会调用未导出的 `patch_b425_bootanim_theme.py`，
+   需要自备或删段。
 
 **不要**使用 fastboot 写 `super`、`boot`、`init_boot`、`vbmeta` 等实体分区。
 

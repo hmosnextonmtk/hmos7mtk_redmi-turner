@@ -76,14 +76,23 @@ for keep in KEEP:
         sys.exit('b393: fstab lost the kept mount point %s' % keep)
 print('b393: fstab mounts %s under /data; %s unchanged' % (sorted(MOVE), KEEP))
 PYFSTAB393
-# b394/b422: unified display resolution.  b422 makes native (3K, 1880x3008,
-# dpi 450) the image default because the Panfrost GPU probe succeeds (b419-
-# b421); the composer VDI then renders at the panel size with no CPU upscale.
-# 1080p (1080x1728, dpi 259) and 1.5K (1440x2304, dpi 345) stay available as
-# bind-mounted variants chosen by /data/service/el1/public/kpad/display_mode.
-# The base configs carry the native 450 dpi; the variants keep the logical vp
-# size 668x1069.  PID1 (display_mode_bind) binds the 1080/15k variant over both
-# copies when selected; the composer VDI reads the same file.
+# b394/b422: unified display resolution.  HISTORICAL: b422 made native (3K,
+# 1880x3008, dpi 450) the default; the composer VDI then rendered at the panel
+# size with no CPU upscale.  1080p (1080x1728, dpi 259) and 1.5K (1440x2304,
+# dpi 345) stayed available as bind-mounted variants chosen by
+# /data/service/el1/public/kpad/display_mode.
+#
+# 2027-01-01 OSS default change (DEFAULT ONLY; the rest of this script is still
+# the b425 snapshot): the image default is now 1080p (1080x1728, 259 dpi,
+# bilinear upscale to the 1880x3008 panel).  1.5K and 3K native remain optional
+# via /data/service/el1/public/kpad/display_mode + reboot.  Reason: 3K/1.5K are
+# slow or black on the current stack; 1080p is the stable combination.  See
+# docs/FIVE_BUGS.md #4 -- DO NOT change the default back to native/1.5k.
+#
+# The base configs carry the 1080p 259 dpi; the variants (1080/15k/native) keep
+# the logical vp size 668x1069.  PID1 (display_mode_bind) binds the matching
+# variant over both copies when a non-1080p mode is selected; the composer VDI
+# reads the same file.
 python3 - <<'PYDISP394'
 import pathlib, re, sys
 base_files = [
@@ -109,12 +118,12 @@ for name, dpi in variants.items():
     p = outdir / ('display_manager_config.%s.xml' % name)
     p.write_text(text)
     p.chmod(0o644)
-# Base (default) = native 3K, each file keeps its own content
+# Base (default) = 1080p (259 dpi), each file keeps its own content
 for f in base_files:
     own = f.read_text()
     if '<dpi>' not in own:
         sys.exit('b394: %s has no <dpi>' % f)
-    own = re.sub(r'<dpi>\d+</dpi>', '<dpi>450</dpi>', own)
+    own = re.sub(r'<dpi>\d+</dpi>', '<dpi>259</dpi>', own)
     if 'buildInDefaultOrientation' in own:
         own = re.sub(r'<buildInDefaultOrientation>\d+</buildInDefaultOrientation>',
                      '<buildInDefaultOrientation>2</buildInDefaultOrientation>', own)
@@ -123,7 +132,7 @@ for f in base_files:
     f.write_text(own)
     f.chmod(0o644)
 mode = pathlib.Path('stage_new/system/etc/kpad_display_mode')
-mode.write_text('native\n')
+mode.write_text('1080p\n')
 mode.chmod(0o644)
 # assertions
 for name, dpi in variants.items():
@@ -131,11 +140,11 @@ for name, dpi in variants.items():
     if '<dpi>%d</dpi>' % dpi not in t:
         sys.exit('b394: variant %s has wrong dpi' % name)
 for f in base_files:
-    if '<dpi>450</dpi>' not in f.read_text():
-        sys.exit('b422: base %s is not the native 450 density' % f)
-if mode.read_text().strip() != 'native':
-    sys.exit('b422: kpad_display_mode is not native')
-print('b422: display modes native (450 dpi, default) / 1.5k (345 dpi) / 1080p (259 dpi); base files 450')
+    if '<dpi>259</dpi>' not in f.read_text():
+        sys.exit('b422/oss1080: base %s is not the 1080p 259 density' % f)
+if mode.read_text().strip() != '1080p':
+    sys.exit('oss1080: kpad_display_mode is not 1080p')
+print('oss1080: display modes 1080p (259 dpi, default) / 1.5k (345 dpi) / native 3K (450 dpi); base files 259')
 PYDISP394
 # sync_partition_etc
 # Controlled HDF display stack: init must not start or reset composer_host /
@@ -369,6 +378,23 @@ musl-gcc -O2 -static -o tools/wrap2/wrap3 tools/wrap2/wrap3.c
 if [ -f stage_new/system/bin/bootanimation.real ]; then
     install -m 0755 tools/wrap2/wrap3 stage_new/system/bin/bootanimation
 fi
+# b425: (1) the donor sys_prod/media/themes assets were never staged, so
+# ThemeManager had no theme (OpenHarmony default icons, no Huawei wallpaper);
+# (2) bootanimation must not be auto-started by init at t=22, before the
+# composer VDI exists (b424: started t=22, finished t=43, VDI loaded t=43.139);
+# paramd's bootanim_tick starts it once the display is up.
+python3 tools/patch_b425_bootanim_theme.py
+for f in stage_new/sys_prod/media/themes/Boundless.hwt:8a3fee6abeb994693b0402dcda9fd9df09bb7c6626be56d6bb7434980bfe7af2 \
+         stage_new/sys_prod/media/themes/wallpaperdefault.jpeg:6dc02f861ec586cc986890102ec1316715939064ebb22f514f84777658f85681 \
+         stage_new/sys_prod/media/themes/wallpaperlockdefault.jpeg:6dc02f861ec586cc986890102ec1316715939064ebb22f514f84777658f85681; do
+    path=${f%%:*}; want=${f##*:}
+    got=$(sha256sum "$path" 2>/dev/null | cut -d' ' -f1)
+    [ "$got" = "$want" ] || { echo "b425: theme asset $path missing or wrong sha ($got)"; exit 1; }
+done
+[ "$(stat -c %a stage_new/sys_prod/media)" = "755" ] || { echo "b425: /sys_prod/media mode is not 0755"; exit 1; }
+[ "$(stat -c %a stage_new/sys_prod/media/themes)" = "755" ] || { echo "b425: /sys_prod/media/themes mode is not 0755"; exit 1; }
+grep -qF '"start-mode": "condition"' stage_new/system/etc/init/bootanimation.cfg || {
+    echo "b425: bootanimation is still auto-started by init"; exit 1; }
 # logcatcher no longer taps hilogInput; rebuild so the image carries that.
 # b355: it must also no longer run the fixed-colour drm_scanout self-test that
 # painted the whole panel green ~81 s into every boot.
@@ -682,7 +708,7 @@ strings -a stage_new/system/lib64/libgpumapfix.so | grep -cF "egl create win n="
 # paramd carries the 60 s registry + nativetoken.json tick, so rebuild it here
 ( cd tools/paramd && musl-gcc -O2 -static -I ../composer/inc -o paramd paramd.c )
 install -m 0755 tools/paramd/paramd stage_new/system/bin/paramd
-strings -a stage_new/system/bin/paramd | grep -c "b422" || { echo "paramd is stale (build id)"; exit 1; }
+strings -a stage_new/system/bin/paramd | grep -c "b425" || { echo "paramd is stale (build id)"; exit 1; }
 # b422: the raw touchscreen event stream, the brightness change sampler and
 # the auto-brightness default-off write must all be in the staged paramd.
 for needle in "touch-raw: reading %s (%s) raw input_event stream" \
@@ -694,9 +720,27 @@ for needle in "touch-raw: reading %s (%s) raw input_event stream" \
               "settings.display.auto_screen_brightness" "auto_brightness_on" \
               "guide: disabling com.huawei.hmos.hwstartupguide via bm" \
               "oobe: SceneBoard/guide decision line:" \
-              "disable_startupguide" "keep_startupguide"; do
+              "disable_startupguide" "keep_startupguide" \
+              "bootanim: waiting for display (vdi_loaded=" "bootanim: skipped (no_bootanim)" \
+              "bootanim: exited code=%d signal=%d after %lds" "no_bootanim" \
+              "composer-stats.log"; do
     strings -a stage_new/system/bin/paramd | grep -cF -- "$needle" || {
         echo "b422: paramd lost a touch-raw/brightness diagnostic ($needle)"; exit 1; }
+done
+# b424: Wi-Fi/Bluetooth nodes + net/key diagnostics and the volume-key evidence.
+for needle in "net: wlan0 present address=%s" \
+              "net: hci0 present address=%s" \
+              "net: rfkill unblock wlan rc=%d out=%s" \
+              "net: ip link set wlan0 up rc=%d out=%s" \
+              "net: wlan0=%d phy0=%d /dev/rfkill=%d /dev/wmtWifi=%d /dev/stpbt=%d /dev/hwbt=%d hci0=%d" \
+              "periph-node: /dev/hwbt -> /dev/stpbt symlink" \
+              "/dev/wmtWifi" "/dev/stpbt" "/dev/rfkill" \
+              "key-raw: KEY code=%d (%s) value=%d node=%s" \
+              "key-raw: reading %d key node(s)" \
+              "key-sub: volume key subscribe attempts=%d ok=%d fail=%d" \
+              "init.log" "net-kmsg.log"; do
+    strings -a stage_new/system/bin/paramd | grep -cF -- "$needle" || {
+        echo "b424: paramd lacks a wifi/bt/key diagnostic ($needle)"; exit 1; }
 done
 strings -a stage_new/system/bin/paramd | grep -cF "watcher notify pid=%d id=%u %s=%s" || { echo "b418: paramd lost watcher change notifications"; exit 1; }
 strings -a stage_new/system/bin/paramd | grep -cF "bootevent: all %u init.cfg bootevents true -> set bootevent.boot.completed=true (b418)" || { echo "b418: paramd lost bootevent completion"; exit 1; }
@@ -1285,6 +1329,45 @@ if struct.unpack_from('<I', d, text_off(p, 0xf0b0))[0] != 0x94008404:
     raise SystemExit('b422: the code after the OOBE cave moved')
 print('b422: libsettings OOBE early key check verified (detour 0xf538 -> cave 0xefb4; mid 0xefc0 kept)')
 PYB422
+# b423: b422's cave exits were `movz x17,#imm ; br x17` (an absolute jump): in
+# the PIE every non-OOBE getValueSync took the no-match path into `br 0xf540`
+# and SceneBoard/location died with si_addr=0xf540 (black screen).  The exits
+# are PC-relative `b` now; this step repairs a b422 image and asserts that no
+# BR instruction is left in the cave and that every exit lands on its target.
+python3 tools/patch_b423_oobe_cave_branch.py
+python3 - <<'PYB423'
+import pathlib, re, struct, subprocess
+p = pathlib.Path('stage_new/system/lib64/module/libsettings.z.so')
+d = p.read_bytes()
+def text_off(vaddr):
+    out = subprocess.check_output(['readelf', '-SW', str(p)], text=True)
+    for line in out.splitlines():
+        m = re.match(r'\s*\[\s*\d+\]\s+\.text\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)', line)
+        if m:
+            a, o, sz = int(m.group(1), 16), int(m.group(2), 16), int(m.group(3), 16)
+            if a <= vaddr < a + sz:
+                return o + vaddr - a
+    raise SystemExit('b423: %#x not in .text' % vaddr)
+for site, target, want in ((0xf07c, 0xfbe0, 0x140002d9), (0xf088, 0xf540, 0x1400012e),
+                           (0xf098, 0xfbe0, 0x140002d2)):
+    got = struct.unpack_from('<I', d, text_off(site))[0]
+    if got != want:
+        raise SystemExit('b423: cave exit at %#x is %#x, expected relative b %#x' % (site, got, want))
+    imm = got & 0x03ffffff
+    if imm & 0x02000000:
+        imm -= 0x04000000
+    if site + (imm << 2) != target:
+        raise SystemExit('b423: cave exit at %#x does not land on %#x' % (site, target))
+for slot in (0xf080, 0xf08c, 0xf09c):
+    if struct.unpack_from('<I', d, text_off(slot))[0] != 0xd503201f:
+        raise SystemExit('b423: cave exit slot %#x is not a nop' % slot)
+o0 = text_off(0xefb4)
+for k in range(0, 0xf0b0 - 0xefb4, 4):
+    w = struct.unpack_from('<I', d, o0 + k)[0]
+    if (w & 0xfffffc1f) == 0xd61f0000:
+        raise SystemExit('b423: absolute br remains in the OOBE cave at %#x' % (0xefb4 + k))
+print('b423: OOBE cave exits are PC-relative (0x140002d9/0x1400012e/0x140002d2), no br left in the cave')
+PYB423
 python3 - <<'PYB407'
 import pathlib, re, subprocess
 def text_off(p, vaddr):
@@ -1500,6 +1583,9 @@ for needle in 'BM_WAIT=600' 'BMS_READY_TIMEOUT=900' 'bootevent.bms.main.bundles.
               'start_pid_watcher' 'start_guide_streams' 'guide hilog stream' \
               'startupguide child log' 'AppKit JS error message/stack (b394)' \
               'display mode / density (b394/b422)' 'startup-guide watchdog / OOBE (b394/b422)' \
+              '=== b425 composer-stats (file, not kmsg) ===' \
+              '--- b425 /sys_prod/media/themes ---' '--- b425 theme services (ThemeDataService / ThemeServiceAbility) ---' \
+              '--- b425 bootanimation (deferred by paramd) ---' \
               'touch raw / libinput tags / NVT driver (b422)' \
               'brightness / auto brightness (b422)' \
               'oobe keys in SettingsData (b422 must all be 1)' \
@@ -1600,7 +1686,9 @@ if ! grep -qF "wake_lock[%s]: acquired name=kpad_boot" /tmp/stage_init_strings.t
 if ! grep -q "b395-touch" /tmp/stage_init_strings.txt; then echo "staged init is stale (build id)"; exit 1; fi
 if ! grep -qF "display: mode=%s (%s) bound %s over %s" /tmp/stage_init_strings.txt; then echo "staged init has no b394 display-mode bind"; exit 1; fi
 if ! grep -qF "display: mode %s variant %s missing; base config stays" /tmp/stage_init_strings.txt; then echo "staged init has no b394 display-mode fallback"; exit 1; fi
-if ! grep -qF "display: mode=%s (%s); base configs are already 450 dpi (native 1880x3008)" /tmp/stage_init_strings.txt; then echo "staged init has no b422 native default log"; exit 1; fi
+# NOTE (oss1080): the runtime default is now 1080p; this string only proves the supplied
+# PID1 binary still carries the optional native/3K branch (b422+).  It is NOT the default.
+if ! grep -qF "display: mode=%s (%s); base configs are already 450 dpi (native 1880x3008)" /tmp/stage_init_strings.txt; then echo "staged init has no b422 native (optional 3K) log"; exit 1; fi
 if ! grep -qF "display: display_rotation_fixed -> portrait config bound over %s (mode=%s)" /tmp/stage_init_strings.txt; then echo "staged init has no b422 rotation fallback in every mode"; exit 1; fi
 # b394: RS partial render with buffer age -1 draws only the dirty region into
 # an alternating buffer; disable it (see graphic.para).  b397 root cause: the
@@ -1633,11 +1721,11 @@ done
 for f in stage_new/system/etc/window/resources/display_manager_config.15k.xml stage_new/system/etc/window/resources/display_manager_config.native.xml; do
     [ -f "$f" ] || { echo "b394: missing display variant $f"; exit 1; }
 done
-grep -qF "<dpi>450</dpi>" stage_new/system/etc/window/resources/display_manager_config.xml || { echo "b422: base dpi is not 450 (native)"; exit 1; }
+grep -qF "<dpi>259</dpi>" stage_new/system/etc/window/resources/display_manager_config.xml || { echo "oss1080: base dpi is not 259 (1080p default)"; exit 1; }
 grep -qF "<dpi>345</dpi>" stage_new/system/etc/window/resources/display_manager_config.15k.xml || { echo "b394: 1.5k dpi is not 345"; exit 1; }
 grep -qF "<dpi>259</dpi>" stage_new/system/etc/window/resources/display_manager_config.1080.xml || { echo "b422: 1080p variant dpi is not 259"; exit 1; }
 grep -qF "<dpi>450</dpi>" stage_new/system/etc/window/resources/display_manager_config.native.xml || { echo "b422: native variant dpi is not 450"; exit 1; }
-grep -qx "native" stage_new/system/etc/kpad_display_mode || { echo "b422: kpad_display_mode is not native"; exit 1; }
+grep -qx "1080p" stage_new/system/etc/kpad_display_mode || { echo "oss1080: kpad_display_mode is not 1080p"; exit 1; }
 # b395: the Novatek NT36536E touchscreen is the vendor_dlkm module pair
 # xiaomi_touch_turner + nt36536e_touch_turner; the HarmonyOS second-stage init
 # never runs Android's libmodprobe, so PID1 loads them with finit_module and
@@ -1931,6 +2019,51 @@ for m in cfg80211.ko mac80211.ko conninfra.ko connadp.ko wlan_drv_gen4m_6991_665
 done
 grep -q 'net_modules_load' tools/dsu_init_kpad.c || { echo "b411: PID1 has no net module group"; exit 1; }
 grep -q 'no_bootevents' tools/dsu_init_kpad.c || { echo "b413: PID1 has no no_bootevents switch"; exit 1; }
+# b424: Wi-Fi / Bluetooth / camera closure.  b411 loaded cfg80211 before
+# rfkill, conninfra before connadp, wlan_drv before mtk_mbraink_bridge and
+# btmtk before bluetooth; rfkill/libarc4/bluetooth (GKI) were not in the guest
+# at all, so b422's installer showed cfg80211=0 mac80211=0 conninfra=0
+# wlan_drv=0 btmtk=0.  The camera group also lacked cmdq-sec-drv (imgsys
+# depends=) and mtk_mae (mae_isp8 depends=), and loaded imgsensor_isp8 before
+# its glue/eeprom dependencies.  All added files are byte-pinned.
+while read -r want name; do
+    [ -n "$name" ] || continue
+    got=$(sha256sum "stage_new/system/etc/kpad-periph/$name" 2>/dev/null | cut -d' ' -f1)
+    [ "$got" = "$want" ] || { echo "b424: $name missing or wrong sha ($got != $want)"; exit 1; }
+done <<'B424_MODS'
+862f496c68a65dde8d689f66ea0cfd3de022b88a3d9bdc15b37f72ca8ee96b3a rfkill.ko
+3f2f666b97d8fcb62a721d52e552455ea79855f95ac0ad57f15ec5689d34c47e libarc4.ko
+caf95f63496e8b7d9303c5a791afc78e06fa5cd0853a4685516ae72bc140f345 uarthub_drv.ko
+2dd1f40fe36b412c5b96acabb0699ebbda465e3113be8df71ca58d303d633c08 bluetooth.ko
+8d70da3b0051de726d38bb0fe02aebbe3cf6baec815f91f80164488565a4f0d1 cmdq-sec-drv.ko
+aca7da5379fcc958e363871e5c482b01dbecda8581ab8fff1a799917e4f63bfa mtk_mae.ko
+bdf7e8f239a1a7e9e9bc47a680a8116adfe39ad094fa5cbc31403cad83ff3f03 WIFI_MT6653_PATCH_MCU_TESTMODE_1_1_hdr.bin
+70e66ada225f05df2ec202faff317da2924a01087fd21ff5f4427ce59d687411 WIFI_RAM_CODE_MT6653_TESTMODE_1_1.bin
+0ca29c27b5109b757a5c78186aa607077032f69c18b7954f99361f4f3c29dc0b txpowerctrl.cfg
+02c7eeb9592eae3ce31fcc4d6ce61cb13420e786c562ada94c7186ba7c2b17f2 wifi.cfg
+B424_MODS
+for f in stage_new/vendor/etc/wifi/wpa_supplicant.conf:51ccec28eda1bd90e810557d0ebbc72b89ef38631f690a7c9eb89bfccc3c42fc \
+         stage_new/vendor/etc/wifi/wpa_supplicant_overlay.conf:d5cc6c93e3c268d4ea58dc2f841e2bb63b4cdf47786379fcc828b71811706b77 \
+         stage_new/vendor/etc/wifi/p2p_supplicant_overlay.conf:1015fb8ad1b181821cfe5b535924dca946e6ab66182050df03307b6234145ca0 \
+         stage_new/vendor/etc/wifi/nvram/wfnv_desc_data_6653.bin:e49cb13c42f559c8a4f3fb6fbe59c4937fbe2539ce65ddbc267c77d49640200d \
+         stage_new/vendor/etc/wifi/nvram/wfnv_desc_map_6653.bin:dc80fdc636c0bbe52c33fabac65795aa04dec6f1409cc272d82bf59d3a1ca559 \
+         stage_new/vendor/etc/wifi/models/mtk_qoe_predict.dla:6d2a08ec02004523cea8c66974709869a3046c8ec887142816aba93c86ee8bb3; do
+    path=${f%%:*}; want=${f##*:}
+    got=$(sha256sum "$path" 2>/dev/null | cut -d' ' -f1)
+    [ "$got" = "$want" ] || { echo "b424: $path missing or wrong sha ($got != $want)"; exit 1; }
+done
+for f in wpa_supplicant.conf wpa_supplicant_overlay.conf p2p_supplicant_overlay.conf \
+         nvram/wfnv_desc_data_6653.bin nvram/wfnv_desc_map_6653.bin models/mtk_qoe_predict.dla; do
+    [ -s "stage_new/system/hm_roots/vendor/etc/wifi/$f" ] || {
+        echo "b424: hm_roots wifi copy missing $f"; exit 1; }
+done
+grep -qF 'periph: net order=rfkill,cfg80211,libarc4,mac80211,mtk_mbraink,mtk_mbraink_bridge,connadp,connfem,conninfra,connscp,wmt_chrdev_wifi_connac3,wlan_drv_gen4m_6991_6653_triband,wifi_cooling,uarthub_drv,bluetooth,btmtk_uart_unify,gps_pwr,gps_drv_dl_v062,gps_scp,mi_gps_pwr' tools/dsu_init_kpad.c || {
+    echo "b424: PID1 net load order is not the dependency order (rfkill first, connadp before conninfra, bridge before wlan_drv, bluetooth before btmtk)"; exit 1; }
+grep -qF 'periph: camera order=gz_trusty_mod,gz_ipc_mod,gz_tz_system,tmem_ffa,mtk_sec_heap,gz_main_mod,gz_irq_mod,gz_log_mod,gz_virtio_mod,mtk_ccuv,mtk_mbraink,mtk_mbraink_bridge,mtk_mbraink_v6991,cmdq-sec-drv,mtk_mae,mtk_img_frm_sync,mtk_imgsys_v4l2,mtk_imgsys_cmdq_isp8,mtk_hcp_isp8,mtk_imgsys_isp8,mtk_mae_isp8,isp_pspm_ioctl,imgsensor-glue_isp8,camera_eeprom_v4l2,imgsensor_isp8,camera_af_media' tools/dsu_init_kpad.c || {
+    echo "b424: PID1 camera load order does not load cmdq-sec-drv/mtk_mae or imgsensor_isp8 after glue/eeprom"; exit 1; }
+grep -qF '"cmdq-sec-drv.ko", "mtk_mae.ko",' tools/dsu_init_kpad.c || { echo "b424: PID1 camera list lacks cmdq-sec-drv/mtk_mae"; exit 1; }
+grep -qF 'net-kmsg: snapshot bytes=%ld kept=%d' tools/dsu_init_kpad.c || { echo "b424: PID1 has no post-load kmsg snapshot"; exit 1; }
+grep -qF '/data/harmony-logs/init.log' tools/dsu_init_kpad.c || { echo "b424: PID1 does not persist its log to init.log"; exit 1; }
 grep -q 'no_audio' tools/dsu_init_kpad.c || { echo "b413: PID1 has no no_audio switch"; exit 1; }
 grep -q 'start kpad_boot_events' stage_new/system/etc/init.cfg || { echo "b410: boot job does not start kpad_boot_events"; exit 1; }
 [ -x stage_new/system/bin/kpad_boot_events.sh ] || { echo "b410: kpad_boot_events.sh missing"; exit 1; }
@@ -1939,7 +2072,7 @@ grep -q '"bootevents"' stage_new/system/etc/init.cfg || { echo "b407: init.cfg h
 for v in stage_new/vendor/lib64/libdisplay_composer_vdi_impl.z.so \
          stage_new/system/hm_roots/vendor/lib64/libdisplay_composer_vdi_impl.z.so; do
     got=$(sha256sum "$v" | cut -d' ' -f1)
-    [ "$got" = "61a99a5dda65757ebd4e39c14bef52a28185d532e2795d0019fadfc48e466d1f" ] || {
+    [ "$got" = "686650078739582109fd966cb64c0021301c681a8c8276ec236018adc90d972f" ] || {
         echo "b394 composer VDI is not the expected build: $v $got"; exit 1; }
     strings -a "$v" | grep -cF "vblank thread started (vsync/reg path)" || {
         echo "b386 composer VDI lacks the lazy vblank start: $v"; exit 1; }
@@ -2015,6 +2148,15 @@ for v in stage_new/vendor/lib64/libdisplay_composer_vdi_impl.z.so \
         echo "b394 composer VDI lacks the first-content milestone log: $v"; exit 1; }
     strings -a "$v" | grep -cF "files=%s scan=%s" || {
         echo "b394 composer VDI lacks the first16/change frame-scan log: $v"; exit 1; }
+    # b425: kmsg-independent present/skip stats + the native-mode guard policy +
+    # the display-probe-from-query fix (RS used to get 1080x1728 for a 3K panel)
+    for needle in "b425 ev=present n=%d ok=1 fb=%u" "b425 ev=skip n=%d snb=%d/%d" \
+                  "composer-stats.log" "display probe (query, b425)" \
+                  "PRESENT black-guard native: snb=%d/%d is not zero" \
+                  "PRESENT geometry: client %dx%d != panel %dx%d"; do
+        strings -a "$v" | grep -cF -- "$needle" || {
+            echo "b425 composer VDI is stale (missing: $needle): $v"; exit 1; }
+    done
 done
 echo "b394: composer VDI (PAGE_FLIP + 1080p/1.5K virtual render + CPU upscale) in both vendor trees"
 # License/attribution gate: every image build must carry the component list,
@@ -2046,9 +2188,13 @@ chmod 0755 stage_new
 # b421: these directories were created under the extraction umask (0700) and
 # a 0700 /system/etc directory blocks every non-root path lookup below it.
 for d in stage_new/system/etc/kpad-gpu stage_new/system/etc/kpad-periph \
-         stage_new/system/etc/harmony-dsu stage_new/system/etc/kpad-touch; do
+         stage_new/system/etc/harmony-dsu stage_new/system/etc/kpad-touch \
+         stage_new/vendor/etc stage_new/vendor/etc/wifi \
+         stage_new/vendor/etc/wifi/nvram stage_new/vendor/etc/wifi/models; do
     [ -d "$d" ] && chmod 0755 "$d"
 done
+[ "$(stat -c %a stage_new/vendor/etc)" = "755" ] || { echo "b424: /vendor/etc is not 0755 (non-root services cannot read /vendor/etc/wifi)"; exit 1; }
+[ "$(stat -c %a stage_new/vendor/etc/wifi)" = "755" ] || { echo "b424: /vendor/etc/wifi is not 0755"; exit 1; }
 [ "$(stat -c %a stage_new/system/etc/kpad-gpu)" = "755" ] || { echo "b421: kpad-gpu dir mode is not 0755"; exit 1; }
 [ "$(stat -c %a stage_new/system/etc/kpad-periph)" = "755" ] || { echo "b421: kpad-periph dir mode is not 0755"; exit 1; }
 [ "$(stat -c %a stage_new/system/etc/harmony-dsu)" = "755" ] || { echo "b421: harmony-dsu dir mode is not 0755"; exit 1; }

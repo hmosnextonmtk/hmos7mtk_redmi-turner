@@ -58,6 +58,9 @@ DRM/GPU 探针、Mesa 补丁、input_compat、iohook、segvguard、gpumapfix 等
 - 没有从一加参考树拷贝的二进制、截图、文档（本目录的 docs 是重写的）；
 - 没有 HUKS/TEE 第三方实现；
 - 没有华为/小米固件二进制；
+- 没有 b425 的华为主题素材（`sys_prod/media/themes/{Boundless.hwt,*jpeg}`）与
+  `bootanimation`；`tools/patch_b425_bootanim_theme.py` 亦未导出，镜像需使用自备
+  donor 的主题/开机动画素材；
 - 没有私钥（`build_sign_publish.sh` 引用 `keys/key.pem`，但文件不随仓库提供）；
 - 没有 DSU 引导/令牌桥文件（见 §2）。
 

@@ -62,12 +62,12 @@ Android first-stage init
 |---|---|---|
 | PID1 bridge | （已移除，不在本包）`dsu_init_kpad.c` | DSU 检测、userdata、binder/dev、内核模块加载、exec `init.ohos --second-stage`；b421 加入 gz/GPU/外设模块组与 `no_gpu`/`no_camera` 开关。**DSU 引导不允许开源，需自备** |
 | init 配置 | `init/init.cfg` | donor init.cfg + 我们改动（`kpad_boot_events`、固定 fstab 名、去 watchdog）；语义 diff 见 `init/init.cfg.changes.md` |
-| param 服务 | `init/paramd/paramd.c` | 参数/事件/服务启动/GPU 探针/日志镜像/桌面门控；b421 修 watcher 初始值语义；b422 加 touch-raw、亮度采样/自动亮度关闭、guide disable、OOBE 判定 |
+| param 服务 | `init/paramd/paramd.c` | 参数/事件/服务启动/GPU 探针/日志镜像/桌面门控；b421 修 watcher；b422 加 touch-raw、亮度采样/自动亮度关闭、guide disable、OOBE 判定；b425 加 `bootanim_tick()`（等 composer+renderer）与 `composer-stats.log` 镜像 |
 | init wrapper | `init/tokeninit/initwrap.c`、`tokendev.c` | 预建 `/dev/access_token_id` + 假 token 设备（donor init 早期需要） |
 | sa_main wrapper | `compat/sawrap/sa_wrap.c` | 捕获 stderr、设置 preload 链后 exec `sa_main.real`，让 native 服务带上兼容层 |
 | 兼容层 | `compat/op13compat/*` | 服务身份登记、token 兼容、appspawn/bm 兼容、桌面 token 生成（见 §5 来源） |
 | renderer wrapper | `display/renderwrap/render_wrap.c` | 只 exec 原 donor `render_service.real`（保持 argv/env/fd） |
-| composer VDI | `display/composer/composer_vdi.c` | 替换 donor VDI：DRM KMS 客户端合成、PAGE_FLIP、黑帧保护、背光、v1.4/1.5 导出 |
+| composer VDI | `display/composer/composer_vdi.c` | 替换 donor VDI：DRM KMS 客户端合成、PAGE_FLIP、黑帧保护、背光、v1.4/1.5 导出；b425：getter 前 `display_probe_from_query`（3K 根因修复）、client≠panel 缩放兜底、native 黑帧策略、`composer-stats.log` |
 | composer HDI shim | `display/composer/hdi_shim.c` | 早期 CFI 兼容方案：给 donor HDI 对象替换 vtable 槽位（保留作历史/调试） |
 | DRM 探针 | `display/drm/drm_probe.c` | 只读枚举 KMS/背光/连接器，给 paramd 的 LCD 诊断 |
 | GPU 探针 | `display/gpuprobe/egl_probe.c`、`kbase_probe.c` | kbase UAPI 握手；EGL/GLES 离屏三角形并打印 renderer；用于门控 Panfrost |
@@ -76,7 +76,8 @@ Android first-stage init
 | 崩溃捕获 | `input/segvguard/segv_guard.c` | renderer 的 SIGSEGV/SIGBUS/SIGABRT 现场（PC/LR/SP/FP、maps、FP 回溯） |
 | GPU mmap 兼容 | `input/gpumapfix/gpumapfix.c` | 拦截 mmap/`drmPrimeFDToHandle`/drmIoctl，兼容 gralloc/DRM 导入并跟踪 native window |
 | 锁屏补丁 | `input/screenlock/patch_b416_screenlock.py` | 对 donor `libscreenlock.z.so` 打 NAPI 布尔点（disabled-lock） |
-| OOBE 补丁 | `patches/patch_b422_oobe_settings.py` | b422：`libsettings` 查询入口 4 个 OOBE key 返回 `"1"`（保留 0xefc0 旧 cave） |
+| OOBE 补丁 | `patches/patch_b422_oobe_settings.py`、`patch_b423_oobe_cave_branch.py` | b422：`libsettings` 查询入口 4 个 OOBE key 返回 `"1"`（保留 0xefc0 旧 cave）；b423：cave 出口改 PC-relative `b`（修 `br x17` 绝对跳转导致的 SceneBoard `si_addr=0xf540` 黑屏） |
+| 主题 / 开机动画 | 构建期（donor 素材，不在本包） | b425：需要自备 donor 的 `sys_prod/media/themes` 与 `bootanimation`；`paramd` 等 composer 加载后再启动动画 |
 
 ## 4. 显示与 GPU 的数据流
 

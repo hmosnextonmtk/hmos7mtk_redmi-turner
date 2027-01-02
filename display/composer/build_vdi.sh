@@ -49,6 +49,15 @@ strings -a "$OUT" | grep -qF "PRESENT scale: unavailable" || {
     echo "VDI has no b394 scale fallback"; exit 1; }
 strings -a "$OUT" | grep -qF "GetDisplayCapability render=%dx%d panel=%dx%d mode=%s" || {
     echo "VDI does not report the virtualised render size"; exit 1; }
+# b425: present/skip stats file, native-mode black-guard policy and the
+# display-probe-before-answering fix (RS used to get 1080x1728 for a 3K panel)
+for needle in "b425 ev=present n=%d ok=1 fb=%u" "b425 ev=skip n=%d snb=%d/%d" \
+              "composer-stats.log" "display probe (query, b425)" \
+              "PRESENT black-guard native: snb=%d/%d is not zero" \
+              "PRESENT geometry: client %dx%d != panel %dx%d"; do
+    strings -a "$OUT" | grep -qF -- "$needle" || {
+        echo "VDI b425 diagnostics are missing: $needle"; exit 1; }
+done
 install -m 0644 "$OUT" stage_new/vendor/lib64/libdisplay_composer_vdi_impl.z.so
 install -m 0644 "$OUT" stage_new/system/hm_roots/vendor/lib64/libdisplay_composer_vdi_impl.z.so
 sha256sum "$OUT" \

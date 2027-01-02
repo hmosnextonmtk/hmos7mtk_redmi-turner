@@ -775,6 +775,44 @@ static void display_mode_probe(void)
          scale_enabled ? (scale_bilinear ? "bilinear" : "nearest") : "none", display_mode_src);
 }
 
+/* b425: GetDisplayCapability / GetDisplaySupportedModes are answered by the
+ * HDI host *before* the first InitDisplay/present, so render_w was still 0 and
+ * the getters fell back to 1080x1728.  RS then built its screen at 1080x1728
+ * (b424 render_service log: "GetScreenActiveMode: screen[0] pixel[1080 * 1728]"
+ * while the composer scanned a 1880x3008 CRTC).  With the b394 1080p default
+ * this was invisible (the 1080p buffer was upscaled); with b422's native
+ * default the 1080x1728 client buffer was scanned out unscaled -> black screen.
+ * The getters now probe the panel first, so the size they report is the size
+ * the renderer allocates.  If the probe fails, the known K Pad panel geometry
+ * is used instead of the 1080x1728 fallback (the DRM mode is 1880x3008). */
+static void display_probe_from_query(void)
+{
+    if (drm_display_ok && panel_w > 0 && panel_h > 0 && render_w > 0) return;
+    pthread_mutex_lock(&mtx);
+    if (drm_fd < 0) (void)ensure_card0();
+    if (drm_fd >= 0 && !drm_display_ok) {
+        if (find_display() == 0) {
+            drm_display_ok = 1;
+            display_mode_probe();
+            klog("display probe (query, b425): panel=%dx%d render=%dx%d mode=%s source=%s",
+                 panel_w, panel_h, render_w, render_h, display_mode_name, display_mode_src);
+        } else {
+            klog("display probe (query, b425): find_display failed; panel stays %dx%d",
+                 panel_w, panel_h);
+        }
+    }
+    if (panel_w <= 0 || panel_h <= 0) {
+        panel_w = 1880;
+        panel_h = 3008;
+        drm_display_ok = 1;
+        klog("display probe (query, b425): no DRM panel yet; assuming the K Pad panel 1880x3008");
+        display_mode_probe();
+    } else if (render_w <= 0) {
+        display_mode_probe();
+    }
+    pthread_mutex_unlock(&mtx);
+}
+
 static int scaler_heap_open(const char *heap, int len)
 {
     int h = open(heap, O_RDONLY | O_CLOEXEC);
@@ -1800,6 +1838,59 @@ static unsigned long long black_shown;   /* black frames actually presented */
 static int black_logs, black_show_logs;
 static int black_optout_logged;
 
+/* b425: reliable, kmsg-independent diagnostics.  The b424 boot lost almost
+ * every harmony-composer line from the kernel ring (only the ADDFB2 lines
+ * survived: "PRESENT ok = 0" was a capture artefact, not a present failure), so
+ * the present/skip decision could not be read at all.  Every present and every
+ * skip-black now appends one line to /data/harmony-logs/composer-stats.log (and
+ * the /metadata mirror the device_info collection reads); a summary line is
+ * written at least every 2 s or every 32 presents:
+ *   b425 ev=present n=1 ok=1 fb=38 buf=1080x1728 scan=1080x1728 scaled=0
+ *        path=flip snb=0/4160 mode=native render=1880x3008 panel=1880x3008 ...
+ *   b425 ev=skip n=7 snb=0/4160 consec=2 skips=2 blacks=2 guard=snb0 ...
+ */
+#define STATS_LOG "/data/harmony-logs/composer-stats.log"
+#define STATS_MIRROR "/metadata/gsi/dsu/logs/composer-stats.log"
+#define BLACK_FORCE_PRESENT 60   /* b425: never hold more than N frames */
+static long long stats_last_ms;
+static int stats_events;
+static int black_consecutive;      /* b425: consecutive held (skipped) frames */
+static int black_force_logged;
+static int geom_mismatch_logged;
+
+static void stats_line(const char *fmt, ...)
+{
+    char buf[640];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof buf - 2, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    if (n > (int)sizeof buf - 3) n = (int)sizeof buf - 3;
+    buf[n++] = '\n';
+    buf[n] = 0;
+    static const char *const paths[] = { STATS_LOG, STATS_MIRROR };
+    for (unsigned i = 0; i < sizeof paths / sizeof paths[0]; i++) {
+        FILE *f = fopen(paths[i], "a");
+        if (!f) continue;
+        fputs(buf, f);
+        fclose(f);
+    }
+    if (stats_events++ == 0)
+        klog("composer-stats: writing %s (b425: present/skip every frame, beat every 2 s / 32 presents)",
+             STATS_LOG);
+}
+
+/* b425: 1080p/1.5K keep the b403 permille guard; native (render == panel) only
+ * holds a frame when it samples as *fully* black (snb == 0), because the 64x64
+ * lattice threshold is not trusted at 3K and a false positive holds the panel
+ * black forever while every frame is dropped. */
+static int black_guard_native(void)
+{
+    return scale_enabled == 0 && render_w == panel_w && render_h == panel_h &&
+           panel_w > 0 && panel_h > 0;
+}
+
 /* Threshold in permille of non-black lattice samples; default 10 = 1.0%.
  * Overridable at runtime for the next bring-up round without a rebuild:
  * /data/service/el1/public/kpad/black_frame_permille ("0" = only a fully
@@ -1947,8 +2038,29 @@ static int present_locked(void)
     int pre_black = pre.ok && pre.total > 0 &&
                     (pre.nonblack * 1000 < pre.total * black_threshold());
     if (pre_black) black_seen++;
-    if (pre_black && black_valid && black_last_good && !black_guard_disabled()) {
+    /* b425: in native mode only a fully black frame (snb == 0) may be held,
+     * and never more than BLACK_FORCE_PRESENT in a row. */
+    int native_guard = black_guard_native();
+    int skip_candidate = pre_black && (!native_guard || pre.ok);
+    if (native_guard && pre_black && pre.nonblack != 0) {
+        if (black_force_logged < 8) {
+            black_force_logged++;
+            klog("PRESENT black-guard native: snb=%d/%d is not zero; presenting instead of holding (b425)",
+                 pre.nonblack, pre.total);
+        }
+        skip_candidate = 0;
+    }
+    if (skip_candidate && black_consecutive >= BLACK_FORCE_PRESENT) {
+        if (black_force_logged < 8) {
+            black_force_logged++;
+            klog("PRESENT black-guard: %d consecutive holds reached; forcing this frame through (b425)",
+                 black_consecutive);
+        }
+        skip_candidate = 0;
+    }
+    if (skip_candidate && black_valid && black_last_good && !black_guard_disabled()) {
         black_skips++;
+        black_consecutive++;
         if (black_logs++ < 32 || (black_skips % 256) == 0) {
             klog("PRESENT skip-black (hold last good fb=%u sig=%016llx snb=%d/%d) "
                  "in who=%s src=%s fd=%d held_fd=%d %dx%d fmt=%d sig=%016llx snb=%d/%d permille=%d n=%d skips=%llu took_us=%lld",
@@ -1957,17 +2069,33 @@ static int present_locked(void)
                  (unsigned long long)pre.sig, pre.nonblack, pre.total, black_threshold(),
                  present_attempts, black_skips, mono_us() - t_present0);
         }
+        stats_line("b425 ev=skip n=%d snb=%d/%d consec=%d skips=%llu blacks=%llu "
+                   "guard=%s mode=%s render=%dx%d panel=%dx%d buf=%dx%d fb=%u path=hold held_fb=%u",
+                   present_attempts, pre.nonblack, pre.total, black_consecutive, black_skips,
+                   black_seen, native_guard ? "native-snb0" : "permille", display_mode_name,
+                   render_w, render_h, panel_w, panel_h, b->width, b->rows, black_fb, black_fb);
         /* Nothing was imported: the client keeps/reuses this buffer, no
          * ADDFB2 exists for it, the held fb stays on the CRTC. */
         return OK;
     }
+    black_consecutive = 0;
     if (pre_black) black_shown++;
 
     /* b394: the client buffer may be the virtualised 1080p/1.5K surface; scan
      * out a dma-heap buffer scaled to the real panel mode instead. */
     vdi_buffer scan = *b;
     int scaled = 0;
-    if (scale_enabled && (b->width != panel_w || b->rows != panel_h)) {
+    /* b425: scale whenever the client buffer is not the panel geometry - not
+     * only when 1080p/1.5K was selected.  Before this, a renderer that still
+     * believed the screen was 1080x1728 (see display_probe_from_query) had its
+     * 1080p buffer scanned out unscaled on a 1880x3008 CRTC and the panel
+     * stayed black; now it is upscaled instead. */
+    if (b->width != panel_w || b->rows != panel_h) {
+        if (!geom_mismatch_logged) {
+            geom_mismatch_logged = 1;
+            klog("PRESENT geometry: client %dx%d != panel %dx%d (mode=%s scale_enabled=%d) (b425)",
+                 b->width, b->rows, panel_w, panel_h, display_mode_name, scale_enabled);
+        }
         if (scaler_prepare_locked(b, &scan) == 0) {
             scaled = 1;
         } else if (!scale_fail_logged) {
@@ -2194,6 +2322,21 @@ static int present_locked(void)
              conn_id, crtc_id, (unsigned long long)sm.sig, sm.nonblack, sm.total,
              black_skips, black_seen, mono_us() - t_present0);
 
+    {
+        long long now_ms = mono_us() / 1000;
+        if (stats_events == 0 || (now_ms - stats_last_ms) >= 2000 ||
+            (present_attempts % 32) == 0) {
+            stats_last_ms = now_ms;
+            stats_line("b425 ev=present n=%d ok=1 fb=%u buf=%dx%d scan=%dx%d scaled=%d "
+                       "path=%s src=%s snb=%d/%d sig=%016llx mode=%s render=%dx%d panel=%dx%d "
+                       "skips=%llu blacks=%llu seen=%llu flips=%llu sets=%llu flipfail=%llu took_us=%lld",
+                       present_attempts, fbc.fb_id, b->width, b->rows, sb->width, sb->rows, scaled,
+                       path, src, sm.nonblack, sm.total, (unsigned long long)sm.sig,
+                       display_mode_name, render_w, render_h, panel_w, panel_h,
+                       black_skips, black_shown, black_seen, flip_ok, setcrtc_count, flip_fail,
+                       mono_us() - t_present0);
+        }
+    }
     if (verbose) {
         if (!scaled && (b->width != panel_w || b->rows != panel_h))
             klog("PRESENT note: buffer %dx%d pitch=%d rows=%d (handle stride=%d) != mode %dx%d (legacy SETCRTC: no scaling/rotation)",
@@ -2288,6 +2431,7 @@ int32_t GetDisplayCapability(uint32_t dev, abi_display_capability *info)
 {
     (void)dev;
     if (!info) return PARAM_ERR;
+    display_probe_from_query();          /* b425: never answer 1080x1728 for a 1880x3008 panel */
     klog("GetDisplayCapability render=%dx%d panel=%dx%d mode=%s",
          render_w ? render_w : 1080, render_h ? render_h : 1728, panel_w, panel_h, display_mode_name);
     info->type = 10;
@@ -2303,6 +2447,7 @@ int32_t GetDisplayCapability(uint32_t dev, abi_display_capability *info)
 int32_t GetDisplaySupportedModes(uint32_t dev, abi_vec *modes)
 {
     (void)dev;
+    display_probe_from_query();          /* b425 */
     klog("GetDisplaySupportedModes render=%dx%d",
          render_w ? render_w : 1080, render_h ? render_h : 1728);
     abi_mode_info m;
@@ -2463,6 +2608,7 @@ int32_t GetPanelPowerStatus(uint32_t dev, int32_t *status)
 int32_t GetDisplayConnectionType(uint32_t dev, int32_t *outType)
 {
     (void)dev;
+    display_probe_from_query();          /* b425: keep the probe order irrelevant */
     if (!outType) return PARAM_ERR;
     /* v1_4 DisplayConnectionType: 0=INTERNAL, 1=EXTERNAL. */
     *outType = 0;

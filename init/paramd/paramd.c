@@ -47,7 +47,7 @@
  * /system/bin/op13compat_registry instead of being duplicated here. */
 #include "../op13compat/op13compat_ops.h"
 
-#define KPAD_BUILD_ID "b422"
+#define KPAD_BUILD_ID "b425"
 #define PATH_MAIN "/dev/unix/socket/kpad_paramsv"
 #define PATH_ALT  "/dev/unix/socket/paramservice"
 #define PATH_EVENT "/dev/unix/socket/kpad_evnt1"
@@ -1698,6 +1698,44 @@ static void periph_nodes_tick(void)
     if (access("/dev/hf_manager", F_OK) == 0 && access("/dev/motionhub", F_OK) != 0) {
         if (symlink("/dev/hf_manager", "/dev/motionhub") == 0)
             klog("periph-node: /dev/motionhub -> /dev/hf_manager symlink");
+    }
+    /* b424: Wi-Fi / Bluetooth device nodes.  The guest /dev is a tmpfs with no
+     * devtmpfs/ueventd, so even a loaded MTK module has no node.  Source the
+     * major:minor from sysfs and create them 0666 (the net/bt services run as
+     * their own uids).  libbt_vendor.z.so opens /dev/hwbt; point it at
+     * btmtk_uart_unify's /dev/stpbt (simple H4 UART transport). */
+    {
+        static const struct { const char *sys; const char *node; } extra[] = {
+            { "/sys/class/wmtWifi/wmtWifi/dev", "/dev/wmtWifi" },
+            { "/sys/class/stpbt/stpbt/dev", "/dev/stpbt" },
+            { "/sys/class/fw_log_bt/fw_log_bt/dev", "/dev/fw_log_bt" },
+        };
+        for (unsigned i = 0; i < sizeof extra / sizeof extra[0]; i++) {
+            if (access(extra[i].node, F_OK) == 0) continue;
+            char d[64] = "";
+            read_attr(extra[i].sys, d, sizeof d);
+            unsigned maj = 0, min = 0;
+            if (!d[0] || sscanf(d, "%u:%u", &maj, &min) != 2) continue;
+            if (mknod(extra[i].node, S_IFCHR | 0666, makedev(maj, min)) == 0) {
+                (void)chmod(extra[i].node, 0666);
+                klog("periph-node: %s created %u:%u 0666 (%s)", extra[i].node, maj, min, extra[i].sys);
+            }
+        }
+    }
+    if (access("/dev/rfkill", F_OK) != 0) {
+        char d[64] = "";
+        read_attr("/sys/class/misc/rfkill/dev", d, sizeof d);
+        unsigned maj = 0, min = 0;
+        if (d[0] && sscanf(d, "%u:%u", &maj, &min) == 2) {
+            if (mknod("/dev/rfkill", S_IFCHR | 0666, makedev(maj, min)) == 0) {
+                (void)chmod("/dev/rfkill", 0666);
+                klog("periph-node: /dev/rfkill created %u:%u 0666 (/sys/class/misc/rfkill/dev)", maj, min);
+            }
+        }
+    }
+    if (access("/dev/stpbt", F_OK) == 0 && access("/dev/hwbt", F_OK) != 0) {
+        if (symlink("/dev/stpbt", "/dev/hwbt") == 0)
+            klog("periph-node: /dev/hwbt -> /dev/stpbt symlink (libbt_vendor opens /dev/hwbt)");
     }
 }
 
@@ -3741,6 +3779,82 @@ static void oobe_probe_tick(long now)
         klog("oobe: SceneBoard/guide decision line: %.240s", line);
 }
 
+/* b425: bootanimation draws through render_service, but init started it at
+ * t=22 - long before render_service/composer were up (the composer VDI only
+ * loaded at t=43) - so the animation played to a dark panel and finished
+ * exactly when the display came up (b424: bootanimation.started t=22,
+ * finished t=43, "VDI library loaded" 43.139).  init no longer auto-starts it
+ * (bootanimation.cfg start-mode=condition) and paramd launches it once the
+ * composer VDI is loaded and render_service is alive, with a 6 s kill timer
+ * so it can never hold the screen; the desktop is already drawn underneath.
+ * Switches: /data/service/el1/public/kpad/no_bootanim (skip),
+ *           bootevent.bootanimation.* are still written by bootanimation
+ *           itself through paramd's param socket.
+ */
+static pid_t bootanim_pid;
+static long bootanim_started_at;
+
+static long proc_find_by_comm(const char *want, long *uid_out);
+
+static void bootanim_tick(long now)
+{
+    static long next;
+    static int done, wait_logged;
+    if (done) return;
+    if (now < 40) return;
+    if (now < next) return;
+    next = now + 1;
+    if (access("/data/service/el1/public/kpad/no_bootanim", F_OK) == 0) {
+        done = 1;
+        klog("bootanim: skipped (no_bootanim)");
+        return;
+    }
+    if (bootanim_pid > 0) {
+        int st = 0;
+        pid_t r = waitpid(bootanim_pid, &st, WNOHANG);
+        if (r == bootanim_pid) {
+            klog("bootanim: exited code=%d signal=%d after %lds",
+                 WIFEXITED(st) ? WEXITSTATUS(st) : -1,
+                 WIFSIGNALED(st) ? WTERMSIG(st) : 0, now - bootanim_started_at);
+            bootanim_pid = 0;
+            done = 1;
+            return;
+        }
+        if (now - bootanim_started_at >= 6) {
+            klog("bootanim: still running after %lds; killing so the desktop stays visible",
+                 now - bootanim_started_at);
+            (void)kill(bootanim_pid, SIGKILL);
+            bootanim_pid = 0;
+            done = 1;
+        }
+        return;
+    }
+    int vdi = access("/data/harmony-logs/composer-loaded", F_OK) == 0;
+    long uid = -1;
+    long rs = proc_find_by_comm("render_service", &uid);
+    if (rs <= 1) rs = proc_find_by_comm("render_service.real", &uid);
+    if (!vdi || rs <= 1) {
+        if (!wait_logged) {
+            wait_logged = 1;
+            klog("bootanim: waiting for display (vdi_loaded=%d render_service_pid=%ld t=%ld)",
+                 vdi, rs, now);
+        }
+        if (now > 120) {
+            done = 1;
+            klog("bootanim: display never became ready; giving up (no animation)");
+        }
+        return;
+    }
+    pid_t p = fork();
+    if (p != 0) return;
+    int fd = open("/data/harmony-logs/bootanimation.log", O_CREAT | O_WRONLY | O_APPEND, 0644);
+    if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); close(fd); }
+    char *a[] = { "/system/bin/bootanimation", NULL };
+    execv(a[0], a);
+    _exit(127);
+    (void)p;
+}
+
 static void guide_tick(void)
 {
     static long next;
@@ -4335,6 +4449,259 @@ static void audio_tick(void)
     klog("audio: asound_cards=%d dev_snd=%d audio_server=%d audio_host=%d (read-only)", cards, snd, as, ah);
 }
 
+/* b424: run a short command and capture its output (one line is enough). */
+static int net_run(char *const args[], char *out, size_t cap)
+{
+    int pfd[2];
+    if (pipe(pfd) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) { close(pfd[0]); close(pfd[1]); return -1; }
+    if (pid == 0) {
+        dup2(pfd[1], 1);
+        dup2(pfd[1], 2);
+        close(pfd[0]);
+        close(pfd[1]);
+        execv(args[0], args);
+        _exit(127);
+    }
+    close(pfd[1]);
+    size_t n = 0;
+    for (;;) {
+        char tmp[256];
+        ssize_t r = read(pfd[0], tmp, sizeof tmp);
+        if (r <= 0) break;
+        if (n + 1 < cap) {
+            size_t c = (size_t)r;
+            if (c > cap - 1 - n) c = cap - 1 - n;
+            memcpy(out + n, tmp, c);
+            n += c;
+        }
+    }
+    out[n] = 0;
+    close(pfd[0]);
+    int st = 0;
+    if (waitpid(pid, &st, 0) != pid) return -1;
+    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : 1;
+}
+
+static int net_proc_named(const char *name)
+{
+    DIR *pd = opendir("/proc");
+    int n = 0;
+    if (!pd) return 0;
+    size_t len = strlen(name);
+    if (len > 15) len = 15;
+    struct dirent *e;
+    while ((e = readdir(pd)) != NULL) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        char cp[64], cm[32] = "";
+        snprintf(cp, sizeof cp, "/proc/%s/comm", e->d_name);
+        read_attr(cp, cm, sizeof cm);
+        if (!strncmp(cm, name, len)) n++;
+    }
+    closedir(pd);
+    return n;
+}
+
+/* b424: Wi-Fi / Bluetooth L1 verification.  periph_nodes_tick() creates the
+ * nodes; this reports the class devices, unblocks RFKill once and brings wlan0
+ * up once so wifi_manager_service can scan.  It never creates a fake wlan0.
+ * Opt-out: no_wifi_bt (PID1 skips the modules) or no_net_tick. */
+static void net_tick(long now)
+{
+    static long next;
+    static int unblocked, upped, first_wlan, first_hci, first_bt, first_rf, shots;
+    static int last_mask = -1;
+    if (now < 20) return;
+    if (now < next) return;
+    next = now + 5;
+    if (shots >= 36) return;
+    if (access("/data/service/el1/public/kpad/no_wifi_bt", F_OK) == 0) return;
+    if (access("/data/service/el1/public/kpad/no_net_tick", F_OK) == 0) return;
+    shots++;
+    int wlan = access("/sys/class/net/wlan0", F_OK) == 0;
+    int phy = access("/sys/class/ieee80211/phy0", F_OK) == 0;
+    int rf = access("/dev/rfkill", F_OK) == 0;
+    int wmt = access("/dev/wmtWifi", F_OK) == 0;
+    int stp = access("/dev/stpbt", F_OK) == 0;
+    int hwbt = access("/dev/hwbt", F_OK) == 0;
+    int hci = access("/sys/class/bluetooth/hci0", F_OK) == 0;
+    if (wlan && !first_wlan) {
+        char addr[64] = "", op[32] = "";
+        read_attr("/sys/class/net/wlan0/address", addr, sizeof addr);
+        read_attr("/sys/class/net/wlan0/operstate", op, sizeof op);
+        first_wlan = 1;
+        klog("net: wlan0 present address=%s operstate=%s phy0=%d wifi_host=%d wifi_manager=%d",
+             addr, op, phy, net_proc_named("wifi_host"), net_proc_named("wifi_manager_service"));
+    }
+    if (hci && !first_hci) {
+        char addr[64] = "";
+        read_attr("/sys/class/bluetooth/hci0/address", addr, sizeof addr);
+        first_hci = 1;
+        klog("net: hci0 present address=%s bluetooth_service=%d", addr, net_proc_named("bluetooth_service"));
+    }
+    if (stp && !first_bt) {
+        first_bt = 1;
+        klog("net: /dev/stpbt present hwbt=%d", hwbt);
+    }
+    if (rf && !first_rf) {
+        first_rf = 1;
+        klog("net: /dev/rfkill present; unblocking wlan/bluetooth once");
+    }
+    if (rf && !unblocked) {
+        unblocked = 1;
+        char out[256] = "", out2[256] = "";
+        char *a1[] = { "/system/bin/rfkill", "unblock", "wlan", NULL };
+        char *a2[] = { "/system/bin/rfkill", "unblock", "bluetooth", NULL };
+        int r1 = net_run(a1, out, sizeof out);
+        int r2 = net_run(a2, out2, sizeof out2);
+        klog("net: rfkill unblock wlan rc=%d out=%s", r1, out[0] ? out : "(none)");
+        klog("net: rfkill unblock bluetooth rc=%d out=%s", r2, out2[0] ? out2 : "(none)");
+    }
+    if (wlan && !upped) {
+        upped = 1;
+        char out[256] = "";
+        char *a3[] = { "/system/bin/ip", "link", "set", "wlan0", "up", NULL };
+        int r3 = net_run(a3, out, sizeof out);
+        klog("net: ip link set wlan0 up rc=%d out=%s", r3, out[0] ? out : "(none)");
+    }
+    int mask = (wlan ? 1 : 0) | (phy ? 2 : 0) | (rf ? 4 : 0) | (wmt ? 8 : 0) |
+               (stp ? 16 : 0) | (hwbt ? 32 : 0) | (hci ? 64 : 0);
+    if (mask != last_mask) {
+        last_mask = mask;
+        klog("net: wlan0=%d phy0=%d /dev/rfkill=%d /dev/wmtWifi=%d /dev/stpbt=%d /dev/hwbt=%d hci0=%d "
+             "procs wifi_host=%d wifi_manager=%d bluetooth=%d",
+             wlan, phy, rf, wmt, stp, hwbt, hci, net_proc_named("wifi_host"),
+             net_proc_named("wifi_manager_service"), net_proc_named("bluetooth_service"));
+        if (rf) {
+            for (int i = 0; i < 4; i++) {
+                char p[128], nm[32] = "", ty[16] = "", st[8] = "", sf[8] = "", hd[8] = "";
+                snprintf(p, sizeof p, "/sys/class/rfkill/rfkill%d/name", i);
+                read_attr(p, nm, sizeof nm);
+                if (!nm[0]) continue;
+                snprintf(p, sizeof p, "/sys/class/rfkill/rfkill%d/type", i);
+                read_attr(p, ty, sizeof ty);
+                snprintf(p, sizeof p, "/sys/class/rfkill/rfkill%d/state", i);
+                read_attr(p, st, sizeof st);
+                snprintf(p, sizeof p, "/sys/class/rfkill/rfkill%d/soft", i);
+                read_attr(p, sf, sizeof sf);
+                snprintf(p, sizeof p, "/sys/class/rfkill/rfkill%d/hard", i);
+                read_attr(p, hd, sizeof hd);
+                klog("net: rfkill%d name=%s type=%s state=%s soft=%s hard=%s", i, nm, ty, st, sf, hd);
+            }
+        }
+    }
+}
+
+/* b424: the volume keys.  b406 input-cap showed event0 (gpio-keys) has
+ * KEY_VOLUMEUP 115 and event1 (mtk-pmic-keys) has KEY_VOLUMEDOWN 114 +
+ * KEY_POWER 116, while the touchscreen (event2) also advertises KEY_POWER.
+ * Read the two key nodes independently (evdev allows multiple readers; MMI
+ * keeps its own fd) and log every EV_KEY so the kernel half is provable.
+ * The consumer half is audio_server's SubscribeKeyEvent: it succeeds only
+ * after MMI SA 3101 is published (key_sub_tick records the hilog result).
+ * Opt-out: /data/service/el1/public/kpad/no_key_raw. */
+static void key_tick(long now)
+{
+    static long next, last_report;
+    static int picked, nfds, fds[8];
+    static char knodes[8][96];
+    static unsigned long long total, volup, voldown, power, other, win;
+    if (now < 8) return;
+    if (now < next) return;
+    next = now + 1;
+    if (access("/data/service/el1/public/kpad/no_key_raw", F_OK) == 0) return;
+    if (!picked) {
+        picked = 1;
+        DIR *d = opendir("/sys/class/input");
+        if (d) {
+            struct dirent *e;
+            while ((e = readdir(d)) != NULL && nfds < 8) {
+                if (strncmp(e->d_name, "event", 5) || e->d_name[5] < '0' || e->d_name[5] > '9') continue;
+                char p[256], nm[96] = "";
+                snprintf(p, sizeof p, "/sys/class/input/%s/device/name", e->d_name);
+                read_attr(p, nm, sizeof nm);
+                if (!strstr(nm, "gpio-keys") && !strstr(nm, "pmic-keys") &&
+                    !strstr(nm, "mtk-pmic")) continue;
+                snprintf(p, sizeof p, "/dev/input/%s", e->d_name);
+                int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+                if (fd < 0) continue;
+                fds[nfds] = fd;
+                snprintf(knodes[nfds], sizeof knodes[0], "/dev/input/%s (%s)", e->d_name, nm);
+                nfds++;
+            }
+            closedir(d);
+        }
+        klog("key-raw: reading %d key node(s) (gpio-keys / mtk-pmic-keys); volume up=115, down=114, power=116", nfds);
+    }
+    for (int i = 0; i < nfds; i++) {
+        struct input_event ev[32];
+        for (;;) {
+            ssize_t r = read(fds[i], ev, sizeof ev);
+            if (r <= 0) break;
+            int n = (int)(r / (ssize_t)sizeof(struct input_event));
+            for (int j = 0; j < n; j++) {
+                if (ev[j].type != EV_KEY) continue;
+                total++;
+                win++;
+                const char *kn = "OTHER";
+                if (ev[j].code == 115) { volup++; kn = "VOLUMEUP"; }
+                else if (ev[j].code == 114) { voldown++; kn = "VOLUMEDOWN"; }
+                else if (ev[j].code == 116) { power++; kn = "POWER"; }
+                else other++;
+                klog("key-raw: KEY code=%d (%s) value=%d node=%s", ev[j].code, kn, ev[j].value, knodes[i]);
+            }
+        }
+    }
+    if (win && now - last_report >= 2) {
+        last_report = now;
+        klog("key-raw: events=%llu volup=%llu voldown=%llu power=%llu other=%llu nodes=%d",
+             total, volup, voldown, power, other, nfds);
+        win = 0;
+    }
+}
+
+/* b424: evidence for the consumer half of the volume keys.  audio_server logs
+ * "RegisterVolumeKeyInfo keyType: Volume ... Regist Success: true" only when
+ * MMI SA 3101 is already published; its first attempt at ~t+3 s always loses
+ * that race (b422) and the retry at ~t+7 s succeeds (b4xx hb.log).  Record the
+ * counters and the last success/failure line. */
+static void key_sub_tick(long now)
+{
+    static long next;
+    static int done;
+    if (done || now < 90) return;
+    if (now < next) return;
+    next = now + 30;
+    FILE *f = fopen("/data/harmony-logs/hilog-boot-all.log", "r");
+    if (!f) {
+        klog("key-sub: hilog-boot-all.log not readable errno=%d", errno);
+        return;
+    }
+    char line[512], lastok[220] = "", lastfail[220] = "";
+    int first = 0, ok = 0, fail = 0;
+    while (fgets(line, sizeof line, f)) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = 0;
+        if (strstr(line, "SubscribeVolumeKeyEvents: first time")) first++;
+        else if (strstr(line, "RegisterVolumeKeyInfo keyType: Volume")) {
+            if (strstr(line, "Regist Success: true")) {
+                ok++;
+                snprintf(lastok, sizeof lastok, "%s", line);
+            } else {
+                fail++;
+                snprintf(lastfail, sizeof lastfail, "%s", line);
+            }
+        }
+    }
+    fclose(f);
+    klog("key-sub: volume key subscribe attempts=%d ok=%d fail=%d", first, ok, fail);
+    if (lastfail[0]) klog("key-sub: last fail: %s", lastfail);
+    if (lastok[0]) klog("key-sub: last ok: %s", lastok);
+    if (ok > 0) done = 1;
+    else if (now > 400) done = 1;
+}
+
 static void battery_tick(void)
 {
     static long next;
@@ -4684,6 +5051,7 @@ static void ensure_harmony_logs(void)
         "hdf-allocator_host.log", "hilogd.log", "render-service.log",
         "bootanimation.log", "hook.log", "hdi.log", "desktop_install.log",
         "appspawn.log", "composer-loaded", "heap-trace.log",
+        "init.log", "net-kmsg.log",
     };
     for (unsigned i = 0; i < sizeof files / sizeof files[0]; i++) {
         char p[192];
@@ -4890,6 +5258,8 @@ static void collect_dev_logs(void)
         { "gpu-egl-probe.log", 256 * 1024 },
         /* b420: touch diagnostic log (b416 FAIL/REOPEN/SYNTH) mirrored to metadata. */
         { "input_compat.log", 512 * 1024 },
+        /* b425: composer present/skip record (kmsg-independent, every frame). */
+        { "composer-stats.log", 512 * 1024 },
         { "drm-probe.log", 2 * 1024 * 1024 },
         { "hdf-composer_host.log", 2 * 1024 * 1024 },
         { "hdf-allocator_host.log", 2 * 1024 * 1024 },
@@ -4897,6 +5267,10 @@ static void collect_dev_logs(void)
         /* b384: the allocator_host heaptrace preload's open/ioctl evidence. */
         { "heap-trace.log", 512 * 1024 },
         { "hook.log", 2 * 1024 * 1024 },
+        /* b424: PID1 init.log (periph load results) and the post-load
+         * kmsg snapshot that keeps the Unknown symbol lines. */
+        { "init.log", 512 * 1024 },
+        { "net-kmsg.log", 512 * 1024 },
         { "appspawn.log", 1 * 1024 * 1024 },
         /* b371: SA 1301 / DataShare boot evidence.  The fixed-name combined
          * files are written by kpad_boot_logs.sh; they survive the install
@@ -6166,6 +6540,10 @@ int main(void)
         rotation_params_tick();
         brightness_tick(now);
         touch_raw_tick(now);
+        net_tick(now);
+        key_tick(now);
+        key_sub_tick(now);
+        bootanim_tick(now);
         guide_tick();
         oobe_probe_tick(now);
         mmi_tick();

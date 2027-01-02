@@ -94,20 +94,30 @@ CAVE = bytes.fromhex(
     '7fa200b9'
     '500000b4'
     'bf8316f8'
-    '117c9fd2'
-    '20021fd6'
+    'd9020014'
+    '1f2003d5'
     '700000b4'
-    '11a89ed2'
-    '20021fd6'
+    '2e010014'
+    '1f2003d5'
     '08008012'
     '68a200b9'
-    '117c9fd2'
-    '20021fd6'
+    'd2020014'
+    '1f2003d5'
     'f60302aa'
     'f30301aa'
     '300080d2'
     'c8ffff17'
 )
+# b422 (buggy) body: identical except the three exits, which were
+#   movz x17,#0xfbe0 ; br x17  /  movz x17,#0xf540 ; br x17  /  movz x17,#0xfbe0 ; br x17
+# (absolute targets -> SIGSEGV at 0xf540 in the PIE).  Kept only so an image
+# built by b422 can be repaired in place; b423 writes the relative branches.
+CAVE_BAD = bytearray(CAVE)
+for _o, _w in ((0x50, '117c9fd2'), (0x51, '20021fd6'), (0x53, '11a89ed2'),
+               (0x54, '20021fd6'), (0x57, '117c9fd2'), (0x58, '20021fd6')):
+    CAVE_BAD[_o * 4:_o * 4 + 4] = bytes.fromhex(_w)
+CAVE_BAD = bytes(CAVE_BAD)
+
 BR_SITE = 0xF538
 BR_OLD = bytes.fromhex('f60302aa')          # mov x22, x2
 BR_NEW = bytes.fromhex('9ffeff17')          # b 0xefb4
@@ -138,6 +148,16 @@ def main():
     cur_cave = bytes(d[off_cave:off_cave + 4])
     if cur_br == BR_NEW and bytes(d[off_cave:off_cave + len(CAVE)]) == CAVE:
         state = 'already-patched'
+    elif cur_br == BR_NEW:
+        # b423 repair: the b422 cave exited with `movz x17,#imm ; br x17`, an
+        # absolute jump that faults in a PIE (si_addr 0xf540 / 0xfbe0).
+        # Overwrite the whole cave with the relative-branch version.
+        if bytes(d[off_cave:off_cave + len(CAVE_BAD)]) != CAVE_BAD:
+            raise SystemExit('b422: cave at %#x is neither the b422 nor the b423 body: %s'
+                             % (CAVE_VADDR, d[off_cave:off_cave + 8].hex()))
+        d[off_cave:off_cave + len(CAVE)] = CAVE
+        SETTINGS.write_bytes(d)
+        state = 'repaired-abs-branch'
     elif cur_br == BR_OLD:
         # b400/b405/b407 state: the cave starts at 0xefc0 with ldrb w9,[x19,#136]
         if bytes(d[off_cave + 12:off_cave + 16]) != bytes.fromhex('69224239'):

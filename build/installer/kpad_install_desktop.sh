@@ -334,6 +334,43 @@ b398_evidence() {
     echo "  account pids: $(pidof accountmgr 2>/dev/null || echo none) account files: $(ls /data/service/el1/public/account 2>/dev/null | tr '\n' ' ')"
     grep -aiE 'account|AccountSA|accountmgr' /data/harmony-logs/hilog-boot-all.log 2>/dev/null | tail -n 8 || true
     # b411 mega batch: bootevents started marker, net group, sensorhub bridge, audio crash files.
+        echo "=== b424 wifi / bt / keys ==="
+        echo "  build: $(grep -a 'build b' /data/harmony-logs/paramd.log 2>/dev/null | tail -n 1)"
+        echo "--- PID1 init.log (module load results) ---"
+        grep -aE 'periph: (net|insmod (rfkill|cfg80211|libarc4|mac80211|mtk_mbraink|connadp|connfem|conninfra|connscp|wmt_chrdev|wlan_drv|bluetooth|btmtk|cmdq|mtk_mae|mtk_imgsys|mtk_img_frm|imgsensor|camera_eeprom)|net-kmsg)|net-kmsg:' \\
+            /data/harmony-logs/init.log 2>/dev/null | tail -n 60 || true
+        echo "--- net-kmsg snapshot (post-load kernel lines) ---"
+        grep -aE 'Unknown symbol|request_firmware|wlan_drv|conninfra|connadp|connfem|btmtk|bluetooth|Bluetooth|rfkill|imgsys_isp8|imgsensor_isp8|mtk_mae' \\
+            /data/harmony-logs/net-kmsg.log 2>/dev/null | tail -n 40 || true
+        echo "--- module ledger (/proc/modules) ---"
+        for m in rfkill cfg80211 libarc4 mac80211 mtk_mbraink mtk_mbraink_bridge connadp connfem conninfra connscp wmt_chrdev_wifi_connac3 wlan_drv_gen4m btmtk_uart_unify bluetooth uarthub_drv cmdq_sec_drv mtk_mae mtk_imgsys_isp8 mtk_imgsys_v4l2 mtk_hcp_isp8 mtk_mae_isp8 imgsensor_isp8 imgsensor_glue_isp8 camera_eeprom_v4l2 camera_af_media; do
+            c=$(grep -ac "^${m}" /proc/modules 2>/dev/null)
+            echo "  module $m=${c:-0}"
+        done
+        echo "--- interfaces ---"
+        ls -l /sys/class/net/ 2>/dev/null || true
+        for n in /sys/class/net/wlan0/address /sys/class/net/wlan0/operstate /sys/class/ieee80211/phy0/index /sys/class/bluetooth/hci0/address /sys/class/bluetooth/hci0/type; do
+            [ -r "$n" ] && echo "  $n=$(cat "$n" 2>/dev/null)"
+        done
+        echo "--- device nodes ---"
+        ls -l /dev/rfkill /dev/wmtWifi /dev/stpbt /dev/hwbt /dev/fw_log_bt 2>&1 | head -n 12
+        for r in /sys/class/rfkill/rfkill*; do
+            [ -d "$r" ] || continue
+            echo "  rfkill $(cat "$r/name" 2>/dev/null) type=$(cat "$r/type" 2>/dev/null) state=$(cat "$r/state" 2>/dev/null) soft=$(cat "$r/soft" 2>/dev/null) hard=$(cat "$r/hard" 2>/dev/null)"
+        done
+        echo "--- wifi/bt services ---"
+        for cp in /proc/[0-9]*/comm; do
+            c=$(cat "$cp" 2>/dev/null)
+            case "$c" in wifi_host|wifi_manager_service|bluetooth_service|bt_host|softbus_server) echo "  pid=${cp#/proc/} comm=$c";; esac
+        done
+        echo "--- paramd net/key lines ---"
+        grep -aE 'net: |key-raw:|key-sub:' /data/harmony-logs/paramd.log 2>/dev/null | tail -n 70 || true
+        echo "--- audio_server volume-key subscribe (hilog) ---"
+        grep -aE 'SubscribeVolumeKeyEvents|RegisterVolumeKeyInfo keyType: Volume|KeyEventInputSubscribeManager' /data/harmony-logs/hilog-boot-all.log 2>/dev/null | tail -n 12 || true
+        echo "--- MMI key event nodes (hilog) ---"
+        grep -aE 'OnDeviceAdded id:0|OnDeviceAdded id:1|KeyEvent|SubscribeKeyEvent' /data/harmony-logs/hilog-boot-all.log 2>/dev/null | tail -n 12 || true
+        echo "--- kmsg net/bt lines (tail) ---"
+        grep -aE 'Unknown symbol|conninfra|wlan_drv|wmt|btmtk|Bluetooth: hci|rfkill|imgsys_isp8|imgsensor_isp8' /data/harmony-logs/kmsg.txt 2>/dev/null | tail -n 20 || true
     echo "=== b411 mega ==="
     echo "  bootevents_started=$(ls -l /data/harmony-logs/bootevents_started 2>/dev/null || echo absent) kpad_boot_events_pid=$(pidof kpad_boot_events 2>/dev/null || echo none)"
     grep -a 'Add watcher keyPrefix bootevent' /data/harmony-logs/hilog-boot-all.log 2>/dev/null | tail -n 14 || true
@@ -507,6 +544,19 @@ b398_evidence() {
     dmesg 2>/dev/null | grep -a 'PRESENT beat' | tail -n 3 || true
     echo "  PRESENT ok / beat totals: ok=$(dmesg 2>/dev/null | grep -ac 'PRESENT ok' || echo 0) beat=$(dmesg 2>/dev/null | grep -ac 'PRESENT beat' || echo 0) skip=$(dmesg 2>/dev/null | grep -ac 'PRESENT skip-black' || echo 0)"
     echo "  vdi build: $(dmesg 2>/dev/null | grep -a 'b403-blackguard' | head -n 1 | cut -c1-160 || true)"
+    # b425: composer-stats.log is the reliable (kmsg-independent) present/skip
+    # record: every present and every held frame, plus a 2 s / 32-frame summary.
+    echo "=== b425 composer-stats (file, not kmsg) ==="
+    for f in /data/harmony-logs/composer-stats.log /metadata/gsi/dsu/logs/composer-stats.log; do
+        [ -f "$f" ] || continue
+        echo "--- $f bytes=$(wc -c < "$f" 2>/dev/null || echo 0) lines=$(wc -l < "$f" 2>/dev/null || echo 0) ---"
+        echo "  present=$(grep -ac 'ev=present' "$f" 2>/dev/null || echo 0) skip=$(grep -ac 'ev=skip' "$f" 2>/dev/null || echo 0) last_n=$(grep -a 'ev=' "$f" 2>/dev/null | tail -n 1 | sed 's/.* ev=//' | cut -c1-40)"
+        grep -a 'ev=skip' "$f" 2>/dev/null | tail -n 8 || true
+        grep -a 'ev=present' "$f" 2>/dev/null | tail -n 12 || true
+        echo "  non-zero snb presents: $(grep -a 'ev=present' "$f" 2>/dev/null | grep -av 'snb=0/' | wc -l)"
+    done
+    echo "  renderer screen size (RS view): $(grep -a 'GetScreenActiveMode' /data/harmony-logs/render-direct.log 2>/dev/null | tail -n 1 | sed 's/.*GetScreenActiveMode/GetScreenActiveMode/' || true)"
+    echo "  display probe / geometry lines: $(dmesg 2>/dev/null | grep -aE 'harmony-composer: (display probe \(query|PRESENT geometry|PRESENT black-guard native|rendermode)' | tail -n 3 | tr '\n' '|' || true)"
     echo "  b402: helper paths in this boot (fast-fail expected): createDataShareHelper_freeze=$(grep -al 'createDataShareHelper' /data/log/eventlog/freeze/* 2>/dev/null | wc -l) GetFeatureInterface=$(grep -ac 'GetFeatureInterface' /data/harmony-logs/hilog-boot-all.log 2>/dev/null || echo 0)"
     echo "  paramd datashare/mmi lines:"
     grep -a 'datashare: \|mmi: ' /data/harmony-logs/paramd.log 2>/dev/null | tail -n 12 || true
@@ -2476,6 +2526,16 @@ if [ "$RC" = 0 ]; then
         echo "--- allocator_proxy lines=$(wc -l < /data/local/tmp/act-alloc.log 2>/dev/null || echo 0) ---"
         tail -n 20 /data/local/tmp/act-alloc.log 2>/dev/null || true
         echo "=== theme resource presence ==="
+        echo "--- b425 /sys_prod/media/themes ---"
+        ls -la /sys_prod/media/themes 2>&1 || true
+        echo "--- b425 bootanimation (deferred by paramd) ---"
+        grep -aE 'bootanim: |bootevent: completed=' /data/harmony-logs/paramd.log 2>/dev/null | tail -n 12 || true
+        grep -aE 'bootevent\.bootanimation\.(started|ready|finished)' /dev/kpadparams.store 2>/dev/null | tail -n 6 || true
+        tail -n 20 /data/harmony-logs/bootanimation.log 2>/dev/null || true
+        echo "--- b425 theme services (ThemeDataService / ThemeServiceAbility) ---"
+        grep -aE 'ThemeDataService|ThemeServiceAbility|ThemeManager|theme_manager_service|theme_data_service' \
+            /data/harmony-logs/hilog-boot-all.log /data/local/tmp/act-theme.log 2>/dev/null | tail -n 30 || true
+        echo "  ThemeServiceAbility FAIL/INACTIVE lines: $(grep -acE 'ThemeServiceAbility.*(FAIL|INACTIVE|fail|inactive)' /data/harmony-logs/hilog-boot-all.log 2>/dev/null || echo 0)"
         ls -ld /sys_prod/variant/region_comm/china/resource/themes/theme/default 2>&1 || true
         ls -l /sys_prod/variant/region_comm/china/resource/themes/theme/default/description.json \
               /sys_prod/variant/region_comm/china/resource/themes/theme/default/lock/manifest.json 2>&1 || true

@@ -3,7 +3,13 @@
 本文件由导出时生成，列出 `kpad-oss` 中的每个文件。`是*` 表示：文件是参考
 一加13/PJZ110 项目的非 DSU 实现，已取得再分发许可（随包保留并署名）。
 
-快照：kpad-port **b422**（2026-12-29）。b422 已纳入（3K 默认、触摸 udev 标签、OOBE 4-key、自动亮度关闭）。
+快照：kpad-port **b425**（2026-12-30）。b425 已纳入（3K probe 修复、client≠panel 缩放、native 黑帧策略、`composer-stats.log`、b423 OOBE cave 出口修复、b424 Wi-Fi/BT/相机闭包、b425 主题/开机动画构建逻辑）。b422 内容（触摸 udev 标签、OOBE 4-key、自动亮度关闭、usb-adb stub）保留。华为主题素材与 `patch_b425_bootanim_theme.py` 未纳入（见"未导出"）。
+
+> **2027-01-01 OSS 发布说明**：代码仍是上面的 **b425 快照**；本发布版**只改默认与文档**：
+> 默认 / 唯一发布分辨率改为 **1080p**（1080×1728，259 dpi，bilinear 上采样到
+> 1880×3008）；1.5K（345 dpi）/3K native（450 dpi）已知有问题（1.5K 文字/缩放、
+> 3K 慢/黑屏），仅实验、不发布、不推荐；新增 `docs/FIVE_BUGS.md`（5 条承重 bug/绕过，
+> 不要修）。没有合入 b426+（尤其 b457+）代码。
 
 口径：
 - “来源”列为该文件在 kpad-port 工作区中的原路径（若为映射/重写会注明）；
@@ -23,9 +29,9 @@
 | `README.md` | 本仓库新写 | Apache-2.0（文档） | 是 |
 | `SHA256SUMS` | 由 tools/check_oss_tree.sh 生成 | — | 是 |
 | `build/README.md` | 本仓库新写（README） | Apache-2.0（文档） | 是 |
-| `build/build_image_only.sh` | kpad-port: tools/build_image_only.sh（b422） | Apache-2.0 | 是*（已获再分发许可） |
+| `build/build_image_only.sh` | kpad-port: tools/build_image_only.sh（b425） | Apache-2.0 | 是*（已获再分发许可） |
 | `build/build_sign_publish.sh` | kpad-port: tools/build_sign_publish.sh | Apache-2.0 | 是 |
-| `build/installer/kpad_install_desktop.sh` | kpad-port: stage_new/system/bin/kpad_install_desktop.sh（生成物快照） | Apache-2.0 | 是 |
+| `build/installer/kpad_install_desktop.sh` | kpad-port: stage_new/system/bin/kpad_install_desktop.sh（b425 生成物快照） | Apache-2.0 | 是 |
 | `build/py/audit_paths_b415_b420.py` | kpad-port: tools/audit_paths_b415_b420.py | Apache-2.0 | 是 |
 | `build/py/avb_sign.py` | kpad-port: tools/avb_sign.py | Apache-2.0 | 是 |
 | `build/py/extract_fat_firmware.py` | kpad-port: tools/extract_fat_firmware.py | Apache-2.0 | 是 |
@@ -39,9 +45,9 @@
 | `compat/op13compat/op13compat_ops.h` | kpad-port: tools/op13compat/op13compat_ops.h | Apache-2.0 | 是*（已获再分发许可；当前不完整可编译） |
 | `compat/op13compat/op13compat_registry.c` | kpad-port: tools/op13compat/op13compat_registry.c | Apache-2.0 | 是*（已获再分发许可；当前不完整可编译） |
 | `compat/sawrap/sa_wrap.c` | kpad-port: tools/sawrap/sa_wrap.c | Apache-2.0 | 是 |
-| `display/README.md` | ? | ? | ? |
-| `display/composer/build_vdi.sh` | kpad-port: tools/composer/build_vdi.sh | Apache-2.0 | 是 |
-| `display/composer/composer_vdi.c` | kpad-port: tools/composer/composer_vdi.c（b421） | Apache-2.0 | 是*（已获再分发许可） |
+| `display/README.md` | 本仓库新写（README） | Apache-2.0（文档） | 是 |
+| `display/composer/build_vdi.sh` | kpad-port: tools/composer/build_vdi.sh（b425 断言） | Apache-2.0 | 是 |
+| `display/composer/composer_vdi.c` | kpad-port: tools/composer/composer_vdi.c（b425） | Apache-2.0 | 是*（已获再分发许可） |
 | `display/composer/composer_vdi.cpp` | kpad-port: tools/composer/composer_vdi.cpp | Apache-2.0 | 是* |
 | `display/composer/hdi_shim.c` | kpad-port: tools/composer/hdi_shim.c | Apache-2.0 | 是* |
 | `display/composer/inc/asm-generic/bitsperlong.h` | Linux/DRM UAPI 上游头文件（17 个） | 原文件头：MIT 或 GPL-2.0 WITH Linux-syscall-note | 是（保留原许可） |
@@ -81,6 +87,7 @@
 | `docs/ARCHITECTURE.md` | 本仓库新写（据 kpad-port B4xx 报告重写，未整篇复制） | Apache-2.0（文档） | 是 |
 | `docs/BUILD.md` | 本仓库新写（据 kpad-port B4xx 报告重写，未整篇复制） | Apache-2.0（文档） | 是 |
 | `docs/DISPLAY.md` | 本仓库新写（据 kpad-port B4xx 报告重写，未整篇复制） | Apache-2.0（文档） | 是 |
+| `docs/FIVE_BUGS.md` | 本仓库新写（2027-01-01；据 kpad-port 已验证的 5 条承重绕过整理） | Apache-2.0（文档） | 是 |
 | `docs/GPU.md` | 本仓库新写（据 kpad-port B4xx 报告重写，未整篇复制） | Apache-2.0（文档） | 是 |
 | `docs/INPUT.md` | 本仓库新写（据 kpad-port B4xx 报告重写，未整篇复制） | Apache-2.0（文档） | 是 |
 | `docs/PROVENANCE.md` | 本仓库新写（据 kpad-port B4xx 报告重写，未整篇复制） | Apache-2.0（文档） | 是 |
@@ -91,7 +98,7 @@
 | `init/init.cfg` | OpenHarmony init 配置（donor 原文件）+ 本项目改动；改动见 init.cfg.changes.md | Apache-2.0（OpenHarmony）；本项目改动 Apache-2.0 | 是 |
 | `init/init.cfg.changes.md` | 本仓库生成（donor vs 本项目 init.cfg 的语义 diff） | Apache-2.0（文档） | 是 |
 | `init/initwrap/initwrap.c` | kpad-port: tools/initwrap/initwrap.c | Apache-2.0 | 是 |
-| `init/paramd/paramd.c` | kpad-port: tools/paramd/paramd.c（b422） | Apache-2.0 | 是*（已获再分发许可） |
+| `init/paramd/paramd.c` | kpad-port: tools/paramd/paramd.c（b425） | Apache-2.0 | 是*（已获再分发许可） |
 | `init/scripts/kpad_after_activation.sh` | kpad-port: stage_new/system/bin/kpad_after_activation.sh（由 build_image_only.sh 生成） | Apache-2.0 | 是 |
 | `init/scripts/kpad_boot_events.sh` | kpad-port: stage_new/system/bin/kpad_boot_events.sh（由 build_image_only.sh 生成） | Apache-2.0 | 是 |
 | `init/scripts/kpad_boot_logs.sh` | kpad-port: stage_new/system/bin/kpad_boot_logs.sh（由 build_image_only.sh 生成） | Apache-2.0 | 是 |
@@ -118,7 +125,8 @@
 | `patches/patch_b410_revert_getfeature.py` | kpad-port: tools/patch_b410_revert_getfeature.py | Apache-2.0 | 是*（仅补丁脚本，不含目标库） |
 | `patches/patch_b414_fake_helper.py` | kpad-port: tools/patch_b414_fake_helper.py | Apache-2.0 | 是*（仅补丁脚本，不含目标库） |
 | `patches/patch_b418_datashare.py` | kpad-port: tools/patch_b418_datashare.py | Apache-2.0 | 是*（仅补丁脚本，不含目标库） |
-| `patches/patch_b422_oobe_settings.py` | kpad-port: tools/patch_b422_oobe_settings.py | Apache-2.0 | 是*（仅补丁脚本，不含目标库） |
+| `patches/patch_b422_oobe_settings.py` | kpad-port: tools/patch_b422_oobe_settings.py（b423 修正） | Apache-2.0 | 是*（仅补丁脚本，不含目标库） |
+| `patches/patch_b423_oobe_cave_branch.py` | kpad-port: tools/patch_b423_oobe_cave_branch.py | Apache-2.0 | 是*（仅补丁脚本，不含目标库） |
 | `patches/patch_display_buffer_compress.py` | kpad-port: tools/patch_display_buffer_compress.py | Apache-2.0 | 是*（仅补丁脚本，不含目标库） |
 | `patches/patch_display_buffer_heap.py` | kpad-port: tools/patch_display_buffer_heap.py | Apache-2.0 | 是*（仅补丁脚本，不含目标库） |
 | `patches/patch_renderer_screen_type.py` | kpad-port: tools/patch_renderer_screen_type.py | Apache-2.0 | 是*（仅补丁脚本，不含目标库） |
@@ -146,3 +154,4 @@
 | `oneplus13/`、`op13_ref/` | 一加参考代码/文档（禁区）；完全不含 |
 | `mali_csffw.bin`、`libGLES_mali.so`、触摸 KO/固件 | 厂商二进制/固件；不含 |
 | `tools/patch_b379_xcollie_huks.py`、`tools/hukssoft/` | HUKS/TEE 相关；不含 |
+| `tools/patch_b425_bootanim_theme.py`、donor `sys_prod/media/themes/*`、`bootanimation` | 处理华为主题/开机动画素材；脚本头声明素材不进 kpad-oss。需要时用自备 donor 的 `sys_prod/media/themes` 与 `bootanimation` |
